@@ -161,6 +161,10 @@ end
 function BB:BuildGearMacro(includeGear)
     local lines, attempts = {}, {}
 
+    -- No pole in your hands means you're in your normal outfit: forget anything saved from an
+    -- earlier fishing trip, so what gets saved now is what you're wearing today
+    if not self:IsFishingPoleEquipped() then wipe(self.db.savedGear) end
+
     -- Pole (always, so you can cast at all)
     local bestPole, bestPoleScore = nil, -1
     self.ForEachBagItem(function(itemID)
@@ -237,16 +241,31 @@ local function ItemIDOf(item)
     return item and (tonumber(item:match("item:(%d+)")) or C.GetItemInfoInstant(item))
 end
 
+local GetItemCount = (C_Item and C_Item.GetItemCount) or GetItemCount
+
+-- Still carrying it? (sold, banked or mailed items can't go back on)
+local function HaveItem(item)
+    local id = ItemIDOf(item)
+    return id ~= nil and (GetItemCount(id) or 0) > 0
+end
+
 function BB:RestoreGear()
     if not self:CanSwapGear() then return end
     local saved = self.db.savedGear
     local swapped = false
+
+    -- Forget saved items you no longer have, so they don't block swapping back forever
+    for slot, item in pairs(saved) do
+        if not HaveItem(item) then saved[slot] = nil end
+    end
+    local normal = self.db.normalWeapons
+    if normal[MAINHAND] and not HaveItem(normal[MAINHAND]) then normal[MAINHAND] = nil end
+    if normal[OFFHAND] and not HaveItem(normal[OFFHAND]) then normal[OFFHAND] = nil end
     local expected = {} -- slot -> item we asked for, checked a moment later
 
     -- Weapons: if a pole is in your hands, put your weapons back. Use what we saved
     -- when the pole went on, or else the last weapons we saw you wearing.
     if self:IsFishingPole(GetInventoryItemID("player", MAINHAND)) then
-        local normal = self.db.normalWeapons
         local mainhand = saved[MAINHAND] or normal[MAINHAND]
         local offhand = saved[OFFHAND] or (not saved[MAINHAND] and normal[OFFHAND]) or nil
         if mainhand then

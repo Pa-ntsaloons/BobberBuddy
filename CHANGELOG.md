@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.0.5 — 2026-12-12
+
+### Fixes
+- Swapping back to normal gear works again after you've changed your gear since your last fishing trip. Each trip now remembers what you're wearing that day, instead of keeping gear saved from an earlier trip.
+- Gear you no longer carry (sold, banked or mailed) is skipped when swapping back, instead of blocking the swap.
+
 ## 1.0.4 — 2026-11-26
 
 ### Fixes
