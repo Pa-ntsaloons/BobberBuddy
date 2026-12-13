@@ -9,7 +9,7 @@ Built for **WoW Forever**, and it also works on Retail.
 - **One-key fishing**: each press does the next thing needed: pole and fishing gear, buff food, lure, cast. Press again when the bobber splashes to reel in.
 - **Fishing gear and food** are recognised from item tooltips, so new or Forever-only items just work. Swap back to your normal gear (weapons included) with one key.
 - **Hear the bobber**: while fishing, music, ambience and dialog are muted, sound effects turned up and the volume raised by your chosen amount. Optionally mute crafting sounds, spell sounds, footsteps and voices too. Bobber sounds are never muted.
-- **Session tracker**: what you've caught this session with icons and tooltips, casts, time, session value and gold per hour. Uses [Auctionator](https://www.curseforge.com/wow/addons/auctionator) prices when installed, otherwise vendor prices.
+- **Session tracker**: what you've caught this session with icons and tooltips, casts, time, session value and gold per hour. Auction prices come from [Auctionator](https://www.curseforge.com/wow/addons/auctionator), TradeSkillMaster, or its own **Scan prices** button at the auction house. Vendor prices are used when they're higher.
 - **Fishing log**: every catch you've ever made, how many and where, with search, sorting and time spent fishing by zone. Only your own fishing loot counts, never bought or mailed items.
 - **Minimap button**, an options page, and its own section in Key Bindings.
 
@@ -36,11 +36,11 @@ Then stand by water and press your key. Each press does the next thing you've tu
 | `/bb log` | Open your fishing log |
 | `/bb lure` | Show your lure status (handy if lures aren't going on) |
 | `/bb gear` | Swap back to your normal gear |
-| `/bb toggle` | Show or hide the session tracker |
+| `/fish` or `/bb toggle` | Show or hide the session tracker |
 | `/bb stats` | Print your fishing statistics |
 | `/bb minimap` | Show or hide the minimap button |
-| `/bb reset` | Reset the tracker's position |
-| `/bb clear` | Clear this session's catches |
+| `/bb reset` | Reset the tracker's size and position |
+| `/bb clear` | Reset this session's catches (asks first) |
 | `/bb clearall` | Reset all data (asks first) |
 
 ## Building a release

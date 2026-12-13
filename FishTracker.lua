@@ -176,20 +176,6 @@ function BB:GetFishItemID(name)
     return ids[name]
 end
 
--- Price of one item in copper: Auctionator's auction price when it has one, else vendor price
-function BB:GetItemValue(itemID)
-    if not itemID then return 0 end
-    local api = Auctionator and Auctionator.API and Auctionator.API.v1
-    if api and api.GetAuctionPriceByItemID then
-        local ok, price = pcall(api.GetAuctionPriceByItemID, "BobberBuddy", itemID)
-        if ok and type(price) == "number" and price > 0 then
-            return price, "auction"
-        end
-    end
-    local sellPrice = select(11, BB.compat.GetItemInfo(itemID))
-    return sellPrice or 0, "vendor"
-end
-
 function BB:GetSessionValue()
     local total = self.cache.sessionMoney or 0
     for name, count in pairs(self.cache.fishCaught) do

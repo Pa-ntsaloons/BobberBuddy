@@ -26,6 +26,8 @@ local defaultDB = {
         totalPlayTime = 0,
         zoneTime = {},   -- zone -> seconds spent fishing there
     },
+    trackerPlace = {}, -- size and position of the tracker window
+    logPlace = {}, -- and of the fishing log
     savedGear = {}, -- slot -> item link you wore before fishing gear went on
     normalWeapons = {}, -- [16]/[17] -> last non-pole weapons you wore (false = empty off-hand)
     buffUsed = {},  -- itemID -> time you last used that fishing buff item
@@ -55,16 +57,43 @@ local function ApplyDefaults(target, defaults)
     end
 end
 
+-- WoW Forever has no realms, only rulesets: "PvE", "PvP", "RP", "RP-PvP" or "Hardcore"
+local function Ruleset()
+    local rules = Enum and Enum.GameRule
+    local function On(name)
+        if not (C_GameRules and C_GameRules.IsGameRuleActive and rules and rules[name]) then return false end
+        local ok, active = pcall(C_GameRules.IsGameRuleActive, rules[name])
+        return ok and active == true
+    end
+    if On("HardcoreRuleset") then return "Hardcore" end
+    local pvp, rp = On("PvPRuleset"), On("RPRuleset")
+    return pvp and (rp and "RP-PvP" or "PvP") or (rp and "RP" or "PvE")
+end
+
+-- The key of this character's data. Without realms two characters can have the same first name:
+-- the first one to log in keeps the plain key, the others get their own.
+local function CharacterKey(characters)
+    local key = UnitName("player") .. "-" .. GetRealmName()
+    local guid = UnitGUID("player")
+    if GetRealmName() == "" and guid then
+        local saved = characters[key]
+        if saved and saved.guid and saved.guid ~= guid then return key .. guid end
+    end
+    return key, guid
+end
+
 function BB:InitDatabase()
     BobberBuddyDB = BobberBuddyDB or {}
     BobberBuddyDB.characters = BobberBuddyDB.characters or {}
     BobberBuddyDB.global = nil -- v1 wrote defaults here but never read them
 
-    local fullName = UnitName("player") .. "-" .. GetRealmName()
+    local fullName, guid = CharacterKey(BobberBuddyDB.characters)
     local existingCharacter = BobberBuddyDB.characters[fullName] ~= nil
     BobberBuddyDB.characters[fullName] = BobberBuddyDB.characters[fullName] or {}
     local db = BobberBuddyDB.characters[fullName]
     ApplyDefaults(db, defaultDB)
+    db.guid = guid or db.guid
+    db.ruleset = GetRealmName() == "" and Ruleset() or nil
 
     -- 1.0.1 made most features off by default. Characters that used Bobber Buddy before then
     -- keep 1.0.0's defaults for anything they never changed, so an update doesn't quietly turn
@@ -193,6 +222,31 @@ end
 
 function BB:GetLifetimeTotal()
     return self.db.fishData.totalCaught or 0
+end
+
+-- The saved data of the characters a fishing log view covers: "character", "ruleset" (the realm,
+-- where there are realms) or "account". Returns { { name, db }, ... } and how many characters
+-- can't be placed yet, because their ruleset is only known once they log in.
+function BB:GetLogCharacters(scope)
+    local list, unknown = {}, 0
+    local myRealm = GetRealmName()
+    for key, db in pairs(BobberBuddyDB.characters) do
+        local name, realm = key:match("^([^-]*)%-(.*)$")
+        local included = db == self.db or scope == "account"
+        if not included and scope == "ruleset" then
+            if myRealm ~= "" then
+                included = realm == myRealm
+            elseif db.ruleset then
+                included = db.ruleset == self.db.ruleset
+            elseif db.fishData and (db.fishData.totalCaught or 0) > 0 then
+                unknown = unknown + 1
+            end
+        end
+        if included and db.fishData then
+            list[#list + 1] = { name = name or key, db = db }
+        end
+    end
+    return list, unknown
 end
 
 function BB:GetZoneFishData(zone)

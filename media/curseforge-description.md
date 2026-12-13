@@ -13,12 +13,12 @@ Built for **WoW Forever**, and it also works on Retail.
 - **Swap back**: one key (or `/bb gear`) puts your normal gear and weapons back on.
 - **Hear the bobber**: while you fish, music, ambience and dialog go quiet, sound effects go up, and the volume is raised by an amount you choose.
 - **Mute the noise**: optionally silence crafting sounds (that anvil!), spell sounds, footsteps and voices while fishing. Bobber sounds are never muted.
-- **Session tracker**: catches with icons and tooltips, casts, time, session value and **gold per hour**.
-- **Fishing log**: every fish you've ever caught, how many and where, with search, sorting and time spent fishing by zone. Only your own fishing loot counts, never bought items.
+- **Session tracker**: catches with icons and tooltips, casts, time, session value and **gold per hour**, in a window you can resize that's see-through until you point at it.
+- **Fishing log**: every fish you've ever caught, how many and where, with search, sorting and time spent fishing by zone. See it for one character, your ruleset or your whole account. Only your own fishing loot counts, never bought items.
 
-## Auctionator integration
+## Auction prices
 
-If you use **Auctionator**, session value and gold per hour use its auction prices. Without it, Bobber Buddy uses vendor prices.
+Session value and gold per hour use auction prices from **Auctionator** or **TradeSkillMaster** when you have one. If you don't, click **Scan prices** at the auction house and Bobber Buddy reads them itself. The auction house's cut is taken off, and vendor prices are used when they're higher.
 
 ---
 
@@ -37,7 +37,7 @@ If you use **Auctionator**, session value and gold per hour use its auction pric
 | `/bb log` | Open your fishing log |
 | `/bb lure` | Show your lure status (handy if lures aren't going on) |
 | `/bb gear` | Swap back to your normal gear |
-| `/bb toggle` | Show or hide the session tracker |
+| `/fish` or `/bb toggle` | Show or hide the session tracker |
 | `/bb stats` | Print your fishing statistics |
 | `/bb minimap` | Show or hide the minimap button |
 

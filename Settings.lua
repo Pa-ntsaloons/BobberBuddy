@@ -284,8 +284,14 @@ function BB:InitSettings()
         CreateCheckbox(panel, "Close tracker when you unequip the fishing pole",
             "Closes the fish tracker window when the pole leaves your hands - by swapping back to your weapons or unequipping it.",
             "hideTrackerWithoutPole"),
+        CreateCheckbox(panel, "Windows turn solid on mouse-over",
+            "The fish tracker and fishing log are see-through until you point at them, then fade back. How much is set by the sliders on the right.",
+            "trackerHoverSolid", function() BB:ApplyWindowSettings() end),
+        CreateCheckbox(panel, "Lock the windows",
+            "The fish tracker and fishing log can't be moved or resized.",
+            "trackerLocked", function() BB:ApplyWindowSettings() end),
         CreateCheckbox(panel, "Show minimap button",
-            "Left-click it to show/hide the tracker, right-click for settings, shift-click to swap back to normal gear. Drag to move it. You can also type /bb minimap.",
+            "Left-click opens your fishing log, shift-click the tracker, right-click these settings, and ctrl-click swaps back to normal gear. Drag to move it. You can also type /bb minimap.",
             "showMinimapButton", function() BB:UpdateMinimapButton() end),
     }
     local last = version
@@ -293,6 +299,43 @@ function BB:InitSettings()
         cb:SetPoint("TOPLEFT", last, "BOTTOMLEFT", i == 1 and -2 or 0, i == 1 and -16 or -4)
         last = cb
     end
+
+    -- Where auction prices come from, and what that means right now
+    local prices = CreateFrame("Frame", nil, panel)
+    prices:SetSize(310, 84)
+    prices:SetPoint("TOPLEFT", last, "BOTTOMLEFT", 0, -12)
+    last = prices
+    local pricesTitle = prices:CreateFontString(nil, "ARTWORK", "GameFontNormal")
+    pricesTitle:SetPoint("TOPLEFT", 2, 0)
+    pricesTitle:SetText("Auction prices from:")
+    local pricesNote = prices:CreateFontString(nil, "ARTWORK", "GameFontDisableSmall")
+    pricesNote:SetPoint("TOPLEFT", 2, -50)
+    pricesNote:SetWidth(290)
+    pricesNote:SetJustifyH("LEFT")
+    local pricesMenu = CreateFrame("DropdownButton", nil, prices, "WowStyle1DropdownTemplate")
+    pricesMenu:SetWidth(200)
+    pricesMenu:SetPoint("TOPLEFT", 2, -18)
+    pricesMenu:SetupMenu(function(_, root)
+        local function Add(label, key)
+            return root:CreateRadio(label, function() return BB:GetSetting("priceSource") == key end, function()
+                BB:SetSetting("priceSource", key)
+                BB:UpdatePriceSource()
+                pricesNote:SetText(BB:GetPriceSourceText())
+            end)
+        end
+        Add("Automatic", "auto")
+        for _, source in ipairs(BB.PRICE_SOURCES) do
+            local installed = source.installed()
+            local radio = Add(source.label .. (installed and "" or " (not installed)"), source.key)
+            if not installed then radio:SetEnabled(false) end
+        end
+    end)
+    pricesMenu:HookScript("OnEnter", function(self)
+        GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
+        GameTooltip:SetText("Automatic uses Auctionator or TradeSkillMaster when you have one of them, and the built-in scanner when you don't.", nil, nil, nil, nil, true)
+        GameTooltip:Show()
+    end)
+    pricesMenu:HookScript("OnLeave", GameTooltip_Hide)
 
     -- Second column: sounds to mute while fishing
     local muteTitle = panel:CreateFontString(nil, "ARTWORK", "GameFontNormal")
@@ -440,13 +483,41 @@ function BB:InitSettings()
     })
 
     -- How long after your last cast before sounds come back
-    local rightBottom = CreateSlider(below, {
+    below = CreateSlider(below, {
         label = "Sound comes back after", min = 5, max = 120, step = 5, lowText = "5 sec", highText = "2 min", unit = "sec",
         format = function(v) return v .. " sec" end,
         load = function() return BB:GetSetting("soundRestoreDelay") or 15 end,
         save = function(v) BB:SetSetting("soundRestoreDelay", v) end,
         tooltip = "How long after your last cast ends before your normal volumes and muted sounds come back. " ..
             "Casting again within this time keeps everything as it is. Entering combat always brings sound back right away.",
+    })
+
+    -- Taken off auction prices
+    below = CreateSlider(below, {
+        label = "Auction house cut", min = 0, max = 20, step = 1, lowText = "0%", highText = "20%", unit = "%",
+        format = function(v) return v .. "%" end,
+        load = function() return BB:GetSetting("ahCut") end,
+        save = function(v) BB:SetSetting("ahCut", v) end,
+        tooltip = "The share of a sale the auction house keeps. It's taken off auction prices, as you don't get it.",
+    })
+
+    -- The windows' look
+    below = CreateSlider(below, {
+        label = "Window opacity", min = 0, max = 100, step = 5, lowText = "0%", highText = "100%", unit = "%",
+        format = function(v) return v .. "%" end,
+        load = function() return BB:GetSetting("trackerOpacity") end,
+        save = function(v)
+            BB:SetSetting("trackerOpacity", v)
+            BB:ApplyWindowSettings()
+        end,
+        tooltip = "How solid the frame and background of the fish tracker and fishing log are. Text always stays solid.",
+    })
+    local rightBottom = CreateSlider(below, {
+        label = "Windows fade back after", min = 0, max = 15, step = 1, lowText = "0 sec", highText = "15 sec", unit = "sec",
+        format = function(v) return v .. " sec" end,
+        load = function() return BB:GetSetting("trackerFadeDelay") end,
+        save = function(v) BB:SetSetting("trackerFadeDelay", v) end,
+        tooltip = "How long a window stays solid after the mouse leaves it.",
     })
 
     -- Key bindings (starts below whichever column is longer - see Relayout)
@@ -484,10 +555,7 @@ function BB:InitSettings()
     local resetPos = CreateButton(panel, "Reset Tracker Position", function() BB:ResetTrackerPosition() end)
     resetPos:SetPoint("LEFT", restoreGear, "RIGHT", 10, 0)
 
-    local clearSession = CreateButton(panel, "Clear Session Tracking", function()
-        BB:ClearSessionData()
-        outer:GetScript("OnShow")(outer)
-    end)
+    local clearSession = CreateButton(panel, "Reset Session", function() BB:AskResetSession() end)
     clearSession:SetPoint("TOPLEFT", restoreGear, "BOTTOMLEFT", 0, -6)
 
     local resetAll = CreateButton(panel, "Reset All Data", function()
@@ -517,6 +585,8 @@ function BB:InitSettings()
             cb:SetChecked(BB:GetSetting(cb.settingKey))
         end
         for _, slider in ipairs(sliders) do slider.Refresh() end
+        pricesMenu:GenerateMenu()
+        pricesNote:SetText(BB:GetPriceSourceText())
         Relayout()
         C_Timer.After(0, Relayout) -- again once the game has finished laying the page out
 

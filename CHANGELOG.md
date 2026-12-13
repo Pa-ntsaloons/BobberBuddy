@@ -1,5 +1,28 @@
 # Changelog
 
+## 1.1.0 — 2026-12-13
+
+### Auction prices
+- New built-in price scanner: click **Scan prices** at the top of the auction house. You no longer need another addon for auction prices.
+- TradeSkillMaster prices work too. Choose between Auctionator, TradeSkillMaster and the built-in scanner in the settings, or leave it on Automatic.
+- Session value and gold per hour now take off the auction house's cut (5%, adjustable), and use the vendor price when that's more.
+- One scan is shared with Profession Sage and Farming Sage.
+
+### Minimap button
+- Its clicks now match Profession Sage and Farming Sage: **left-click** opens the fishing log, **shift-click** the tracker, **right-click** the settings. **Ctrl-click** swaps back to your normal gear.
+
+### Fish tracker and fishing log
+- `/fish` shows or hides the tracker.
+- New look for both windows: the bronze frame of WoW Forever's own windows (retail keeps its metal one).
+- Resize them by dragging the bottom right corner.
+- They're see-through until you point at them, then fade back. Set how much and how fast in the settings, or lock them in place.
+- The fishing log is tidier: its numbers are in columns, and it has a slim scroll bar and a menu to sort it. It remembers its size and place.
+- Settings is now the gear next to the close button.
+- The fishing log can show this character, every character on your ruleset (or realm, on retail), or your whole account. Characters you haven't played since this update join the ruleset view once you log in to them.
+- In WoW Forever, two characters with the same first name no longer share one log. The first one you log in to keeps what was logged so far.
+- Clear is now called Reset, and asks for confirmation first.
+- Your logged catches and statistics are unchanged.
+
 ## 1.0.5 — 2026-12-12
 
 ### Fixes

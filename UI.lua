@@ -1,14 +1,14 @@
 --[[
     BobberBuddy - UI Module
     The session tracker window: fishing skill, session stats and this session's catches.
-    Built from Blizzard's own window template and fonts so it looks like the rest of the game.
+    The frame around it is Window.lua.
 ]]
 
 BobberBuddy = BobberBuddy or {}
 local BB = BobberBuddy
 
 local WIDTH, HEIGHT = 260, 420
-local PAD = 12          -- space inside the inset
+local GAP = 16          -- between the two columns of numbers
 local ROW_HEIGHT = 18
 local BAR_TEXTURE = "Interface\\TargetingFrame\\UI-StatusBar"
 
@@ -44,28 +44,14 @@ local function Tooltip(frame, title, body)
     end)
     frame:HookScript("OnLeave", GameTooltip_Hide)
     if not frame:IsObjectType("Button") then
-        frame:RegisterForDrag("LeftButton")
-        frame:SetScript("OnDragStart", function() BB.ui.trackerFrame:StartMoving() end)
-        frame:SetScript("OnDragStop", function()
-            BB.ui.trackerFrame:StopMovingOrSizing()
-            BB:SaveTrackerPosition()
-        end)
+        BB.ui.trackerFrame:DragFrom(frame)
     end
 end
 
--- Standard red Blizzard button
-local function PanelButton(parent, label, onClick)
-    local button = CreateFrame("Button", nil, parent, "UIPanelButtonTemplate")
-    button:SetHeight(22)
-    button:SetText(label)
-    button:SetScript("OnClick", onClick)
-    return button
-end
-
 -- One "Label:   value" stat cell - gold label, white value, like the character window
-local function StatCell(parent, label, width)
+local function StatCell(parent, label)
     local cell = CreateFrame("Frame", nil, parent)
-    cell:SetSize(width, 16)
+    cell:SetHeight(16)
     local l = Text(cell, "GameFontNormalSmall")
     l:SetPoint("LEFT")
     l:SetText(label)
@@ -76,95 +62,77 @@ local function StatCell(parent, label, width)
     return cell
 end
 
+BB.StatCell = StatCell -- for the fishing log
+
 function BB:InitUI()
     self.ui = {}
     self:CreateTrackerFrame()
     self:UpdateTrackerVisibility()
 end
 
+-- The windows' own settings, read from ours. The tracker and the fishing log share them
+local WINDOW_SETTINGS = { opacity = "trackerOpacity", hoverSolid = "trackerHoverSolid",
+    fadeDelay = "trackerFadeDelay", locked = "trackerLocked" }
+BB.windowSettings = setmetatable({}, { __index = function(_, key) return BB:GetSetting(WINDOW_SETTINGS[key]) end })
+
+function BB:ApplyWindowSettings()
+    self.ui.trackerFrame:ApplySettings()
+    if self.logFrame then self.logFrame:ApplySettings() end
+end
+
 function BB:CreateTrackerFrame()
     local ui = self.ui
-    -- Blizzard's standard window: title bar, close button and a dark inset panel
-    local frame = CreateFrame("Frame", "BobberBuddyTrackerFrame", UIParent, "BasicFrameTemplateWithInset")
-    ui.trackerFrame = frame
-    frame:SetSize(WIDTH, HEIGHT)
+    local window = BB.Window:Create("BobberBuddyTrackerFrame", {
+        title = "Bobber Buddy",
+        width = WIDTH, height = HEIGHT,
+        minWidth = 250, minHeight = 300, maxWidth = 500, maxHeight = 800,
+        place = self.db.trackerPlace, settings = BB.windowSettings,
+        onLayout = function() BB:LayoutTracker() end,
+        -- Closing it stays closed
+        onClose = function() BB:SetSetting("showTracker", false) end,
+        onSettings = function() BB:OpenSettings() end,
+    })
+    ui.trackerFrame = window
 
-    -- Saved position is {point, relativePoint, x, y}, always relative to UIParent
+    -- Before 1.1.0 only the position was saved: {point, relativePoint, x, y}, relative to UIParent
     local position = self:GetSetting("trackerPosition")
-    if type(position) == "table" and #position == 4 then
-        frame:SetPoint(position[1], UIParent, position[2], position[3], position[4])
-    else
-        frame:SetPoint("RIGHT", UIParent, "RIGHT", -50, 0)
+    if not self.db.trackerPlace.x and type(position) == "table" and #position == 4 then
+        window:ClearAllPoints()
+        window:SetPoint(position[1], UIParent, position[2], position[3], position[4])
     end
-    frame:SetFrameStrata("MEDIUM")
-    frame:SetMovable(true)
-    frame:SetClampedToScreen(true)
-    frame:EnableMouse(true)
-    frame:RegisterForDrag("LeftButton")
-    frame:SetScript("OnDragStart", frame.StartMoving)
-    frame:SetScript("OnDragStop", function(f)
-        f:StopMovingOrSizing()
-        BB:SaveTrackerPosition()
-    end)
-    frame:SetScript("OnHide", function()
-        -- Closing with Escape or the close button should stay closed (but not Alt+Z hiding the UI)
-        if UIParent:IsShown() and BB:GetSetting("showTracker") then
-            BB:SetSetting("showTracker", false)
-        end
-    end)
 
-    -- Title in the title bar
-    local title = Text(frame, "GameFontHighlight")
-    if frame.TitleBg then
-        title:SetPoint("CENTER", frame.TitleBg, "CENTER", 0, 0)
-    else
-        title:SetPoint("TOP", 0, -5)
-    end
-    title:SetText("Bobber Buddy")
+    local frame = window.content
 
     -- Fishing log: a small book button at the left of the title bar
-    local logButton = CreateFrame("Button", nil, frame)
-    logButton:SetSize(16, 16)
-    logButton:SetPoint("TOPLEFT", 6, -3)
+    local logButton = CreateFrame("Button", nil, window.controls)
+    logButton:SetSize(14, 14)
+    logButton:SetPoint("TOPLEFT", 12, -4)
     logButton:SetNormalTexture("Interface\\Icons\\INV_Misc_Book_09")
     logButton:SetHighlightTexture("Interface\\Buttons\\ButtonHilight-Square", "ADD")
     logButton:SetScript("OnClick", function() BB:ToggleFishingLog() end)
     Tooltip(logButton, "Fishing Log", "Every catch you've ever made, where, and your time spent fishing.")
 
-    -- Everything else sits in this area: below the title bar, above the buttons. We lay out
-    -- against our own frame because the template's inset is named differently between clients.
-    local inset = CreateFrame("Frame", nil, frame)
-    inset:SetPoint("TOPLEFT", 4, -26)
-    inset:SetPoint("BOTTOMRIGHT", -6, 36)
-    local innerWidth = WIDTH - 2 * (PAD + 6)
-
-    -- Fit the template's dark inset background (whatever it's called) to the same area
-    local insetBg = frame.Inset or frame.InsetBg
-    if insetBg then
-        insetBg:ClearAllPoints()
-        insetBg:SetPoint("TOPLEFT", inset, "TOPLEFT")
-        insetBg:SetPoint("BOTTOMRIGHT", inset, "BOTTOMRIGHT")
-    end
-
     local zone = Text(frame, "GameFontHighlightSmall")
-    zone:SetPoint("TOP", inset, "TOP", 0, -8)
+    zone:SetPoint("TOPLEFT")
+    zone:SetPoint("TOPRIGHT")
+    zone:SetWordWrap(false)
     zone:SetTextColor(0.8, 0.8, 0.8)
     ui.zoneText = zone
 
     -- Fishing skill: heading, a skill bar with "89 / 150" on it, and the next skill-up estimate
     local skillLabel = SectionLabel(frame, "Fishing Skill")
-    skillLabel:SetPoint("TOPLEFT", inset, "TOPLEFT", PAD, -28)
+    skillLabel:SetPoint("TOPLEFT", 0, -18)
 
     local barBorder = CreateFrame("Frame", nil, frame, "BackdropTemplate")
-    barBorder:SetPoint("TOPLEFT", skillLabel, "BOTTOMLEFT", -2, -5)
-    barBorder:SetPoint("RIGHT", inset, "RIGHT", -PAD + 2, 0)
+    barBorder:SetPoint("TOPLEFT", -2, -36)
+    barBorder:SetPoint("TOPRIGHT", 2, -36)
     barBorder:SetHeight(20)
     barBorder:SetBackdrop({
         bgFile = BAR_TEXTURE, edgeFile = "Interface\\Tooltips\\UI-Tooltip-Border",
         edgeSize = 10, insets = { left = 3, right = 3, top = 3, bottom = 3 },
     })
     barBorder:SetBackdropColor(0, 0, 0, 0.6)
-    barBorder:SetBackdropBorderColor(0.7, 0.7, 0.7, 1)
+    barBorder:SetBackdropBorderColor(unpack(BB.Window.BRONZE))
 
     local bar = CreateFrame("StatusBar", nil, barBorder)
     bar:SetPoint("TOPLEFT", 3, -3)
@@ -180,7 +148,6 @@ function BB:CreateTrackerFrame()
 
     local nextUp = Text(frame, "GameFontHighlightSmall")
     nextUp:SetPoint("TOPLEFT", barBorder, "BOTTOMLEFT", 2, -5)
-    nextUp:SetWidth(innerWidth)
     nextUp:SetJustifyH("LEFT")
     ui.nextSkillText = nextUp
 
@@ -190,42 +157,36 @@ function BB:CreateTrackerFrame()
     skillHover:EnableMouse(true)
     skillHover:SetScript("OnEnter", function(self) BB:ShowSkillTooltip(self) end)
     skillHover:SetScript("OnLeave", GameTooltip_Hide)
-    skillHover:RegisterForDrag("LeftButton")
-    skillHover:SetScript("OnDragStart", function() frame:StartMoving() end)
-    skillHover:SetScript("OnDragStop", function()
-        frame:StopMovingOrSizing()
-        BB:SaveTrackerPosition()
-    end)
+    window:DragFrom(skillHover)
 
     -- Session stats grid
     local statsLabel = SectionLabel(frame, "Session")
     statsLabel:SetPoint("TOPLEFT", nextUp, "BOTTOMLEFT", 0, -12)
 
-    local cellWidth = (innerWidth - 16) / 2
     local cells = {
-        catches = StatCell(frame, "Catches:", cellWidth),
-        total = StatCell(frame, "Lifetime:", cellWidth),
-        casts = StatCell(frame, "Casts:", cellWidth),
-        time = StatCell(frame, "Time:", cellWidth),
-        value = StatCell(frame, "Value:", cellWidth),
-        perHour = StatCell(frame, "|TInterface\\MoneyFrame\\UI-GoldIcon:0|t/hr:", cellWidth),
+        catches = StatCell(frame, "Catches:"),
+        total = StatCell(frame, "Lifetime:"),
+        casts = StatCell(frame, "Casts:"),
+        time = StatCell(frame, "Time:"),
+        value = StatCell(frame, "Value:"),
+        perHour = StatCell(frame, "|TInterface\\MoneyFrame\\UI-GoldIcon:0|t/hr:"),
     }
     local order = { { "catches", "total" }, { "casts", "time" }, { "value", "perHour" } }
     local previous = statsLabel
     for i, row in ipairs(order) do
         local left, right = cells[row[1]], row[2] and cells[row[2]]
         left:SetPoint("TOPLEFT", previous, "BOTTOMLEFT", 0, i == 1 and -6 or -3)
-        if right then right:SetPoint("LEFT", left, "RIGHT", 16, 0) end
+        if right then right:SetPoint("LEFT", left, "RIGHT", GAP, 0) end
         previous = left
     end
     ui.cells = cells
     Tooltip(cells.catches, "Catches", "What you've fished up this session.")
     Tooltip(cells.total, "Lifetime", "Everything you've ever fished up. Open the Log for the full list and where.")
     Tooltip(cells.value, "Session value",
-        "What this session's catches are worth, plus any coins you fished up. Uses Auctionator prices " ..
-        "when it has one, otherwise the vendor price.")
+        "What this session's catches are worth, plus any coins you fished up: at the auction house after its " ..
+        "cut, or to a vendor when that's more. Choose where auction prices come from in the settings.")
     Tooltip(cells.perHour, "Per hour",
-        "Session value per hour, measured from your first cast this session. Clear restarts it.")
+        "Session value per hour, measured from your first cast this session. Reset restarts it.")
 
     -- This session's catches
     local listLabel = SectionLabel(frame, "This Session")
@@ -233,31 +194,24 @@ function BB:CreateTrackerFrame()
     ui.listLabel = listLabel
 
     local moreText = Text(frame, "GameFontDisableSmall")
-    moreText:SetPoint("RIGHT", inset, "RIGHT", -PAD, 0)
+    moreText:SetPoint("RIGHT", frame, "RIGHT", 0, 0)
     moreText:SetPoint("BOTTOM", listLabel, "BOTTOM", 0, 0)
     ui.moreText = moreText
 
-    -- Buttons along the bottom, below the inset
-    -- The middle button gets the extra room: "Fishing Gear" / "Normal Gear" are the longest labels
-    local sideWidth = 66
-    local third = WIDTH - 20 - 8 - 2 * sideWidth
-    local clear = PanelButton(frame, "Clear", function() BB:ClearSessionData() end)
-    clear:SetWidth(sideWidth)
-    clear:SetPoint("BOTTOMLEFT", 10, 8)
-    Tooltip(clear, "Clear session", "Clears this session's list and value. Your lifetime log is kept.")
-    local gear = self:CreateGearButton(frame)
-    gear:SetWidth(third)
-    gear:SetPoint("LEFT", clear, "RIGHT", 4, 0)
-    local settings = PanelButton(frame, "Settings", function() BB:OpenSettings() end)
-    settings:SetWidth(sideWidth)
-    settings:SetPoint("LEFT", gear, "RIGHT", 4, 0)
+    -- Buttons along the bottom
+    local buttons = window:SetButtons({
+        { text = "Fishing Gear", onClick = function() BB:ToggleFishingGear() end },
+        { text = "Reset", tip = "Clears this session's list and value, and starts again. Your lifetime log is kept. Asks first.",
+            onClick = function() BB:AskResetSession() end },
+    })
+    self:SetUpGearButton(buttons[1])
 
     -- Scrollable list (mouse wheel)
     local scroll = CreateFrame("ScrollFrame", nil, frame)
     scroll:SetPoint("TOPLEFT", listLabel, "BOTTOMLEFT", 0, -6)
-    scroll:SetPoint("BOTTOMRIGHT", inset, "BOTTOMRIGHT", -PAD, 8)
+    scroll:SetPoint("BOTTOMRIGHT")
     local content = CreateFrame("Frame", nil, scroll)
-    content:SetSize(innerWidth, ROW_HEIGHT)
+    content:SetSize(WIDTH - BB.Window.LEFT - BB.Window.RIGHT, ROW_HEIGHT)
     scroll:SetScrollChild(content)
     scroll:EnableMouseWheel(true)
     scroll:SetScript("OnMouseWheel", function(s, delta)
@@ -266,7 +220,6 @@ function BB:CreateTrackerFrame()
         BB:UpdateMoreText()
     end)
     ui.scroll, ui.content = scroll, content
-    ui.rowWidth = innerWidth
 
     local empty = Text(content, "GameFontDisableSmall")
     empty:SetPoint("TOPLEFT", 2, -4)
@@ -275,7 +228,7 @@ function BB:CreateTrackerFrame()
 
     -- Tick the time once a second while the window is open and you're fishing
     local sinceTick = 0
-    frame:SetScript("OnUpdate", function(_, elapsed)
+    window:HookScript("OnUpdate", function(_, elapsed)
         sinceTick = sinceTick + elapsed
         if sinceTick >= 1 then
             sinceTick = 0
@@ -285,6 +238,21 @@ function BB:CreateTrackerFrame()
 
     -- Not added to UISpecialFrames: Escape (and the game closing its settings window) closes every
     -- window on that list at once, which took the tracker down with the options. Use its close button.
+
+    StaticPopupDialogs["BOBBERBUDDY_CONFIRM_SESSION"] = {
+        text = "Reset this fishing session?\nYour lifetime fishing log is kept.",
+        button1 = "Yes",
+        button2 = "No",
+        OnAccept = function()
+            BB:ClearSessionData()
+            local options = BB.optionsPanel
+            if options and options:IsShown() then options:GetScript("OnShow")(options) end
+        end,
+        timeout = 0,
+        whileDead = true,
+        hideOnEscape = true,
+        preferredIndex = 3,
+    }
 
     StaticPopupDialogs["BOBBERBUDDY_CONFIRM_RESET"] = {
         text = "Reset all Bobber Buddy data?\nThis clears every catch, your cast count, fishing time and lures used.\nThis cannot be undone!",
@@ -298,8 +266,27 @@ function BB:CreateTrackerFrame()
     }
 
     ui.listItems = {}
+    self:LayoutTracker()
     self:RefreshFishingSkill()
     self:UpdateFishTrackerUI()
+end
+
+function BB:AskResetSession()
+    StaticPopup_Show("BOBBERBUDDY_CONFIRM_SESSION")
+end
+
+-- Fits everything to the window's width
+function BB:LayoutTracker()
+    local ui = self.ui
+    if not ui.listItems then return end -- still being made
+    local width = ui.trackerFrame:GetWidth() - BB.Window.LEFT - BB.Window.RIGHT
+    ui.nextSkillText:SetWidth(width)
+    for _, cell in pairs(ui.cells) do cell:SetWidth((width - GAP) / 2) end
+    ui.content:SetWidth(width)
+    for _, row in ipairs(ui.listItems) do row:SetWidth(width) end
+    ui.scroll:UpdateScrollChildRect()
+    ui.scroll:SetVerticalScroll(math.min(ui.scroll:GetVerticalScroll(), ui.scroll:GetVerticalScrollRange()))
+    self:UpdateMoreText()
 end
 
 -- Skill, stats and value; cheap enough to refresh every second
@@ -360,8 +347,7 @@ function BB:UpdateStatsLine()
 end
 
 -- Gear button: puts on your fishing gear, or swaps back to your normal gear once the pole is on
-function BB:CreateGearButton(parent)
-    local button = PanelButton(parent, "Fishing Gear", function() BB:ToggleFishingGear() end)
+function BB:SetUpGearButton(button)
     button:SetScript("OnEnter", function(b)
         GameTooltip:SetOwner(b, "ANCHOR_TOP")
         if BB:IsFishingPoleEquipped() then
@@ -375,7 +361,6 @@ function BB:CreateGearButton(parent)
     end)
     button:SetScript("OnLeave", GameTooltip_Hide)
     self.ui.gearButton = button
-    return button
 end
 
 function BB:UpdateGearButton()
@@ -563,16 +548,10 @@ poleWatcher:SetScript("OnEvent", function(_, event, slot)
     end
 end)
 
-function BB:SaveTrackerPosition()
-    local point, _, relativePoint, x, y = self.ui.trackerFrame:GetPoint()
-    self:SetSetting("trackerPosition", { point, relativePoint, x, y })
-end
-
 function BB:ResetTrackerPosition()
     if self.ui and self.ui.trackerFrame then
-        self.ui.trackerFrame:ClearAllPoints()
-        self.ui.trackerFrame:SetPoint("RIGHT", UIParent, "RIGHT", -50, 0)
-        self:SaveTrackerPosition()
-        print("|cFF80FF80Bobber Buddy|r: Tracker position has been reset.")
+        self:SetSetting("trackerPosition", nil) -- from before 1.1.0
+        self.ui.trackerFrame:ResetPlace()
+        print("|cFF80FF80Bobber Buddy|r: Tracker size and position have been reset.")
     end
 end

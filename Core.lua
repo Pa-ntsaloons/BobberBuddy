@@ -93,6 +93,13 @@ BB.defaults = {
     showTrackerWithPole = false,
     hideTrackerWithoutPole = false,
     showMinimapButton = true,
+    logScope = "character",   -- whose catches the fishing log shows (see GetLogCharacters)
+    priceSource = "auto",     -- a key of BB.PRICE_SOURCES, or "auto"
+    ahCut = 5,                -- % the auction house keeps
+    trackerOpacity = 75,      -- the tracker's frame and background, in %
+    trackerHoverSolid = true, -- solid while the mouse is over it
+    trackerFadeDelay = 3,     -- seconds before it fades back
+    trackerLocked = false,    -- can't be moved or resized
 }
 
 -- Second key binding: swap back to normal gear
@@ -496,6 +503,14 @@ function BB:RegisterSlashCommands()
     SlashCmdList["BOBBERBUDDY"] = function(msg)
         BB:HandleSlashCommand(msg)
     end
+
+    -- /fish is the tracker, with the same words as Farming Sage's /farm. Anything else is as after /bb.
+    local TRACKER_WORDS = { [""] = "toggle", reset = "clear", settings = "config", center = "reset" }
+    SLASH_BOBBERBUDDYFISH1 = "/fish"
+    SlashCmdList["BOBBERBUDDYFISH"] = function(msg)
+        msg = strtrim(msg or ""):lower()
+        BB:HandleSlashCommand(TRACKER_WORDS[msg] or msg)
+    end
 end
 
 function BB:HandleSlashCommand(msg)
@@ -503,7 +518,7 @@ function BB:HandleSlashCommand(msg)
 
     if cmd == "" or cmd == "help" then
         print("|cFF80FF80Bobber Buddy Commands:|r")
-        print("  |cFFFFFF00/bb toggle|r - Toggle fish tracker display")
+        print("  |cFFFFFF00/fish|r or |cFFFFFF00/bb toggle|r - Toggle fish tracker display")
         print("  |cFFFFFF00/bb reset|r - Reset fish tracker position")
         print("  |cFFFFFF00/bb config|r - Open configuration panel")
         print("  |cFFFFFF00/bb stats|r - Show fishing statistics")
@@ -511,7 +526,7 @@ function BB:HandleSlashCommand(msg)
         print("  |cFFFFFF00/bb lure|r - Show what Bobber Buddy sees about your lures")
         print("  |cFFFFFF00/bb gear|r - Swap back to your normal gear")
         print("  |cFFFFFF00/bb minimap|r - Show/hide the minimap button")
-        print("  |cFFFFFF00/bb clear|r - Clear session fish data")
+        print("  |cFFFFFF00/bb clear|r - Reset this session's catches (with confirmation)")
         print("  |cFFFFFF00/bb clearall|r - Clear all fish tracking data (with confirmation)")
         local key = GetBindingKey(self.BINDING)
         print("Fishing key: " .. (key and ("|cFFFFFF00" .. key .. "|r") or "|cFFFF4040not bound|r - set it in /bb config or Key Bindings > Bobber Buddy"))
@@ -535,8 +550,7 @@ function BB:HandleSlashCommand(msg)
         self:UpdateMinimapButton()
         print("|cFF80FF80Bobber Buddy|r: Minimap button " .. (self:GetSetting("showMinimapButton") and "shown." or "hidden. Type /bb minimap to bring it back."))
     elseif cmd == "clear" then
-        self:ClearSessionData()
-        print("|cFF80FF80Bobber Buddy|r: Session fish data cleared.")
+        self:AskResetSession()
     elseif cmd == "clearall" then
         StaticPopup_Show("BOBBERBUDDY_CONFIRM_RESET")
     else

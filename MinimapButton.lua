@@ -1,7 +1,8 @@
 --[[
     BobberBuddy - Minimap Button
-    Left-click: show/hide the fish tracker. Right-click: settings.
-    Shift-click: swap back to normal gear. Drag to move it around the minimap.
+    Left-click: fishing log. Shift-click: show/hide the fish tracker. Right-click: settings.
+    Ctrl-click: swap back to normal gear. Drag to move it around the minimap.
+    The first three match our other addons: main window, tracker, settings.
 ]]
 
 BobberBuddy = BobberBuddy or {}
@@ -32,10 +33,10 @@ local function ShowTooltip(button)
     GameTooltip:AddLine("Bobber Buddy")
     GameTooltip:AddLine("Session catches: " .. BB:GetSessionTotal(), 1, 1, 1)
     GameTooltip:AddLine(" ")
-    GameTooltip:AddLine("|cFFFFFF00Left-click|r to show/hide the fish tracker", 0.8, 0.8, 0.8)
-    GameTooltip:AddLine("|cFFFFFF00Right-click|r to open settings", 0.8, 0.8, 0.8)
-    GameTooltip:AddLine("|cFFFFFF00Ctrl-click|r to open your fishing log", 0.8, 0.8, 0.8)
-    GameTooltip:AddLine("|cFFFFFF00Shift-click|r to swap back to normal gear", 0.8, 0.8, 0.8)
+    GameTooltip:AddLine("|cFFFFFF00Left-click|r to open your fishing log", 0.8, 0.8, 0.8)
+    GameTooltip:AddLine("|cFFFFFF00Shift-click|r for the fish tracker", 0.8, 0.8, 0.8)
+    GameTooltip:AddLine("|cFFFFFF00Right-click|r for settings", 0.8, 0.8, 0.8)
+    GameTooltip:AddLine("|cFFFFFF00Ctrl-click|r to swap back to normal gear", 0.8, 0.8, 0.8)
     GameTooltip:AddLine("|cFFFFFF00Drag|r to move this button", 0.8, 0.8, 0.8)
     GameTooltip:Show()
 end
@@ -67,15 +68,15 @@ function BB:InitMinimapButton()
     border:SetPoint("TOPLEFT")
 
     button:SetScript("OnClick", function(_, mouseButton)
-        if IsShiftKeyDown() then
-            BB:RestoreGear()
-        elseif IsControlKeyDown() then
-            BB:ToggleFishingLog()
-        elseif mouseButton == "RightButton" then
+        if mouseButton == "RightButton" then
             BB:OpenSettings()
-        else
+        elseif IsShiftKeyDown() then
             BB:SetSetting("showTracker", not BB:GetSetting("showTracker"))
             BB:UpdateTrackerVisibility()
+        elseif IsControlKeyDown() then
+            BB:RestoreGear()
+        else
+            BB:ToggleFishingLog()
         end
     end)
     button:SetScript("OnDragStart", function(self)
