@@ -46,10 +46,18 @@ BB.version = (C.GetAddOnMetadata and C.GetAddOnMetadata(BB.name, "Version")) or 
 ---------------------------------------------------------------------------
 BB.BUTTON_NAME = "BobberBuddyFishingButton"
 BB.BINDING = "CLICK " .. BB.BUTTON_NAME .. ":LeftButton"
+-- Race key: cast right now, skipping food, lures, gear (except the pole) and boxes
+BB.RACE_BUTTON_NAME = "BobberBuddyRaceButton"
+BB.RACE_BINDING = "CLICK " .. BB.RACE_BUTTON_NAME .. ":LeftButton"
+-- Open key: open (or unlock) the next clam, crate or chest you fished up
+BB.OPEN_BUTTON_NAME = "BobberBuddyOpenButton"
+BB.OPEN_BINDING = "CLICK " .. BB.OPEN_BUTTON_NAME .. ":LeftButton"
 
 -- Key binding labels (shown under Key Bindings > Bobber Buddy)
 BINDING_HEADER_BOBBERBUDDY = "Bobber Buddy"
 _G["BINDING_NAME_" .. BB.BINDING] = "Fish (cast / reel in)"
+_G["BINDING_NAME_" .. BB.RACE_BINDING] = "Fish now (skip food and lures)"
+_G["BINDING_NAME_" .. BB.OPEN_BINDING] = "Open a box you fished up"
 
 -- Known Fishing spell IDs across versions (ranks in Classic, one ID in Retail).
 -- We also match by name, so a new ID on Forever still works.
@@ -81,7 +89,17 @@ BB.defaults = {
     enableAutoLure = false,
     enableFishingGear = false,
     enableBuffItems = false,
+    buffBestOverExisting = true, -- eat your best fishing food even over a weaker fishing buff
     oneKeyReel = false,
+    openWithFishingKey = false, -- the fishing key opens clams/crates/chests you fished up before casting
+    unlockBoxes = false, -- ...and unlocks locked ones with a key, a charge or Pick Lock
+    autoOpenBoxes = false, -- open unlocked ones by themselves (WoW Forever only)
+    autoOpenMinFreeSlots = 3, -- ...but only while at least this many bag slots are empty
+    masterChefRank = 0, -- Legacy "Master Chef" rank, used when it can't be read from the game
+    flipMode = "fire", -- Flip tab: "fire" (no oven) or "oven" (Iron Oven plans)
+    catchPopupSide = "right", -- the card of what you just caught or opened, beside the tracker: "right", "left" or "off"
+    flipShowLearn = true, -- Flip > Fire: list recipes a character could learn now
+    flipOvenSpace = "any", -- Iron Oven plans must fit in: "any" (no limit), "bags" (empty bag slots) or "bank" (bags + bank)
     fishingSound = false,
     fishingVolumeBoost = 100, -- fishing volume in % of your normal master volume (100 = unchanged)
     soundRestoreDelay = 15, -- seconds after the last cast before sounds come back
@@ -95,11 +113,16 @@ BB.defaults = {
     showMinimapButton = true,
     logScope = "character",   -- whose catches the fishing log shows (see GetLogCharacters)
     priceSource = "auto",     -- a key of BB.PRICE_SOURCES, or "auto"
+    ovenKeepPercent = 90,     -- Iron Oven: profit to keep when evening out how fast the dishes sell
+    bankTripSeconds = 10,     -- oven time one trip to the bank costs, in 5s steps
     ahCut = 5,                -- % the auction house keeps
     trackerOpacity = 75,      -- the tracker's frame and background, in %
     trackerHoverSolid = true, -- solid while the mouse is over it
     trackerFadeDelay = 3,     -- seconds before it fades back
     trackerLocked = false,    -- can't be moved or resized
+    hideUIMode = "auras",     -- while fishing hide: "auras" (keep minimap and buffs), "minimap", "all" or "off"
+    bagWarnSlots = 3,         -- warn while fishing at this many free bag slots (0 = never)
+    hideUIDelay = 10,         -- seconds after you stop fishing before it comes back
 }
 
 -- Second key binding: swap back to normal gear
@@ -113,7 +136,10 @@ BB.eventFrame = events
 events:RegisterEvent("ADDON_LOADED")
 events:RegisterEvent("ZONE_CHANGED_NEW_AREA")
 events:RegisterEvent("PLAYER_REGEN_ENABLED")
+events:RegisterEvent("PLAYER_REGEN_DISABLED")
 events:RegisterEvent("PLAYER_LOGOUT")
+events:RegisterEvent("PLAYER_ENTERING_WORLD")
+pcall(events.RegisterEvent, events, "TRAIT_CONFIG_UPDATED") -- Legacy perks changed (not on every client)
 events:SetScript("OnEvent", function(_, event, ...)
     if event == "ADDON_LOADED" then
         if ... == BB.name then
@@ -125,6 +151,10 @@ events:SetScript("OnEvent", function(_, event, ...)
         BB:UpdateFishTrackerUI()
     elseif event == "PLAYER_REGEN_ENABLED" then
         BB:EndReelMode() -- finish anything combat prevented us from undoing
+    elseif event == "PLAYER_REGEN_DISABLED" then
+        BB:ResetButtonsForCombat()
+    elseif event == "PLAYER_ENTERING_WORLD" or event == "TRAIT_CONFIG_UPDATED" then
+        BB:RefreshLegacyRanks() -- remember this character's Master Chef rank for the Profit tab
     elseif event == "PLAYER_LOGOUT" then
         BB:OnLogout()
     end
@@ -202,7 +232,8 @@ end
 BB.ForEachBagItem = ForEachBagItem
 
 -- Lures in Classic-style fishing are temporary main-hand enchants
--- A lure with under 10 seconds left counts as gone, so a fresh one goes on before the cast
+-- A lure that would run out before your next cast finishes counts as gone, so a fresh one goes on
+-- before the cast (the same window as fishing buffs: your cast length plus a few seconds)
 -- Right after a lure finishes applying, the pole can take a moment to show it. Trust the
 -- finished application for this long, so a quick press doesn't put on a second lure.
 local LURE_SETTLE = 15
@@ -211,7 +242,9 @@ function BB:HasActiveLure()
     if self.lureAppliedAt and GetTime() - self.lureAppliedAt < LURE_SETTLE then return true end
     local hasMainHandEnchant, expirationMS = GetWeaponEnchantInfo()
     if not hasMainHandEnchant then return false end
-    if expirationMS and not C.IsSecret(expirationMS) and expirationMS < 10000 then return false end
+    if expirationMS and not C.IsSecret(expirationMS) and expirationMS < self:GetRebuffWindow() * 1000 then
+        return false
+    end
     return true
 end
 
@@ -284,6 +317,10 @@ function BB:PrintLureStatus()
         print("  Lure on your pole: |cFFFF4040none|r")
     end
     print("  Auto-apply lures: " .. (self:GetSetting("enableAutoLure") and "on" or "|cFFFF4040off|r (Bobber Buddy settings)"))
+    local lateBite, catches = self:GetLateBite()
+    print(string.format("  Renewing lures and buffs with under %ds left (%s)", math.ceil(self:GetRebuffWindow()),
+        lateBite and string.format("your fish bite within %ds, from your last %d catches", math.ceil(lateBite), catches)
+            or "the whole cast, until you've made 5 catches"))
     local found = false
     ForEachBagItem(function(itemID)
         if self.LURES[itemID] then
@@ -346,6 +383,7 @@ function BB:NoteItemAttempt(itemID)
 end
 
 function BB:OnUIError(message)
+    self:OnUnlockError(message)
     local attempt = self.lastItemAttempt
     if not attempt or GetTime() - attempt.time > 1.5 then return end
     if message and not C.IsSecret(message) and (message == ERR_CANT_USE_ITEM or message == ERR_ITEM_CANNOT_BE_USED
@@ -380,19 +418,20 @@ end
 ---------------------------------------------------------------------------
 -- The secure fishing button
 ---------------------------------------------------------------------------
-function BB:CreateFishingButton()
-    local button = CreateFrame("Button", self.BUTTON_NAME, UIParent, "SecureActionButtonTemplate")
+local function CreateSecureButton(name, prepare)
+    local button = CreateFrame("Button", name, UIParent, "SecureActionButtonTemplate")
     button:SetSize(1, 1)
     button:SetPoint("TOPLEFT", UIParent, "TOPLEFT", -10, 10)
     -- Modern clients fire bound clicks on key down or key up depending on the
     -- ActionButtonUseKeyDown CVar; registering both lets the template pick.
     button:RegisterForClicks("AnyUp", "AnyDown")
-    button:SetAttribute("type", "spell")
-    button:SetAttribute("spell", self:GetFishingSpellName())
     button:SetScript("PreClick", function(btn, _, down)
-        BB:PrepareButton(btn, down)
+        -- With both edges registered, PreClick runs twice; only act on the edge that fires
+        if down ~= nil and down ~= GetCVarBool("ActionButtonUseKeyDown") then return end
+        if InCombatLockdown() then return end -- attributes are locked; it does what it did last
+        prepare(btn)
     end)
-    self.fishingButton = button
+    return button
 end
 
 local function SetMacro(button, text)
@@ -400,13 +439,40 @@ local function SetMacro(button, text)
     button:SetAttribute("macrotext", text)
 end
 
--- Decide what this key press should do:
--- equip fishing gear > use buff food/drink > apply lure > cast
-function BB:PrepareButton(button, down)
-    -- With both edges registered, PreClick runs twice; only act on the edge that fires
-    if down ~= nil and down ~= GetCVarBool("ActionButtonUseKeyDown") then return end
-    if InCombatLockdown() then return end -- attributes are locked; it will just cast
+-- Stop whatever you're doing (eating, putting a lure on) and cast
+function BB:GetRaceMacro()
+    return "/stopcasting\n/cast " .. self:GetFishingSpellName()
+end
 
+function BB:CreateFishingButton()
+    local button = CreateSecureButton(self.BUTTON_NAME, function(btn) BB:PrepareButton(btn) end)
+    button:SetAttribute("type", "spell")
+    button:SetAttribute("spell", self:GetFishingSpellName())
+    self.fishingButton = button
+
+    local race = CreateSecureButton(self.RACE_BUTTON_NAME, function(btn) BB:PrepareRaceButton(btn) end)
+    SetMacro(race, self:GetRaceMacro())
+    self.raceButton = race
+
+    local open = CreateSecureButton(self.OPEN_BUTTON_NAME, function(btn) BB:PrepareOpenButton(btn) end)
+    open:SetAttribute("type", nil)
+    self.openButton = open
+end
+
+-- Combat locks the buttons as they are. The last press may have been "/use <bag> <slot>",
+-- which in combat would use whatever is in that slot by then, so put every button back to
+-- its plain action while we still can (this event comes just before the lock).
+function BB:ResetButtonsForCombat()
+    if InCombatLockdown() or not self.fishingButton then return end
+    self.fishingButton:SetAttribute("type", "spell")
+    self.fishingButton:SetAttribute("spell", self:GetFishingSpellName())
+    SetMacro(self.raceButton, self:GetRaceMacro())
+    self.openButton:SetAttribute("type", nil)
+end
+
+-- Decide what this key press should do:
+-- equip fishing gear > open a box you fished up > use buff food/drink > apply lure > cast
+function BB:PrepareButton(button)
     -- Busy casting a lure, or sitting down eating: do nothing so we don't interrupt it
     if UnitCastingInfo("player") or UnitChannelInfo("player") or self:IsEating() then
         button:SetAttribute("type", nil)
@@ -418,6 +484,14 @@ function BB:PrepareButton(button, down)
         SetMacro(button, gearMacro)
         self:VerifyGearSwap(gearAttempts)
         return
+    end
+
+    if self:GetSetting("openWithFishingKey") then
+        local openMacro = self:BuildOpenMacro(self:GetSetting("unlockBoxes"))
+        if openMacro then
+            SetMacro(button, openMacro)
+            return
+        end
     end
 
     if self:GetSetting("enableBuffItems") then
@@ -458,6 +532,33 @@ function BB:PrepareButton(button, down)
     button:SetAttribute("spell", self:GetFishingSpellName())
 end
 
+-- Race key: racing someone to a pool. Put the pole on if it isn't (you can't fish without it),
+-- otherwise drop whatever you're doing - eating, a lure going on - and cast straight away.
+function BB:PrepareRaceButton(button)
+    local gearMacro, gearAttempts = self:BuildGearMacro(false, true)
+    if gearMacro then
+        SetMacro(button, gearMacro)
+        self:VerifyGearSwap(gearAttempts)
+        return
+    end
+    -- Interrupting our own food or lure: let the next normal press try again
+    if self.pendingBuff then self.db.buffUsed[self.pendingBuff.id] = nil end
+    self.pendingBuff, self.pendingLure = nil, nil
+    SetMacro(button, self:GetRaceMacro())
+end
+
+-- Open key: open (or unlock) the next box you fished up; does nothing if there isn't one
+function BB:PrepareOpenButton(button)
+    button:SetAttribute("type", nil)
+    if UnitCastingInfo("player") or UnitChannelInfo("player") or self:IsEating() then return end
+    local openMacro = self:BuildOpenMacro(true)
+    if openMacro then
+        SetMacro(button, openMacro)
+    else
+        self:ExplainNothingToOpen()
+    end
+end
+
 ---------------------------------------------------------------------------
 -- Reel mode: while the bobber is out, the fishing key becomes "Interact"
 ---------------------------------------------------------------------------
@@ -466,7 +567,9 @@ local reelOwner = CreateFrame("Frame") -- owner for our override bindings
 function BB:StartReelMode()
     if not self:GetSetting("oneKeyReel") or InCombatLockdown() then return end
 
+    -- The race key reels in too, so either key works while the bobber is out
     local keys = { GetBindingKey(self.BINDING) }
+    for _, key in ipairs({ GetBindingKey(self.RACE_BINDING) }) do keys[#keys + 1] = key end
     if #keys == 0 then return end
     for _, key in ipairs(keys) do
         SetOverrideBinding(reelOwner, true, key, "INTERACTTARGET")
@@ -524,6 +627,8 @@ function BB:HandleSlashCommand(msg)
         print("  |cFFFFFF00/bb stats|r - Show fishing statistics")
         print("  |cFFFFFF00/bb log|r - Open your lifetime fishing log")
         print("  |cFFFFFF00/bb lure|r - Show what Bobber Buddy sees about your lures")
+        print("  |cFFFFFF00/bb profit|r - Show what the Profit tab found (recipes, Master Chef, ovens)")
+        print("  |cFFFFFF00/bb open|r - Show why boxes and clams are or aren't opening by themselves")
         print("  |cFFFFFF00/bb gear|r - Swap back to your normal gear")
         print("  |cFFFFFF00/bb minimap|r - Show/hide the minimap button")
         print("  |cFFFFFF00/bb clear|r - Reset this session's catches (with confirmation)")
@@ -541,8 +646,17 @@ function BB:HandleSlashCommand(msg)
         self:ShowFishingStats()
     elseif cmd == "gear" then
         self:RestoreGear()
+    elseif cmd == "profit" then
+        self:RefreshLegacyRanks()
+        self:PrintProfitStatus()
+    elseif cmd == "open" or cmd == "boxes" then
+        self:PrintOpenStatus()
+    elseif cmd == "buffs" or cmd == "buff" then
+        self:PrintBuffStatus()
     elseif cmd == "lure" or cmd == "lures" then
         self:PrintLureStatus()
+    elseif cmd == "stacks" then
+        self:PrintStackReport()
     elseif cmd == "log" then
         self:ToggleFishingLog()
     elseif cmd == "minimap" then

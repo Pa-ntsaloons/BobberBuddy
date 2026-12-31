@@ -68,16 +68,45 @@ local function GetTooltipLines(itemID)
     return lines
 end
 
+BB.GetItemTooltipLines = GetTooltipLines
+
+-- The same for an item in a bag slot (shows that item's own state, e.g. "Locked")
+function BB.GetBagItemTooltipLines(bag, slot)
+    local lines = {}
+    if C_TooltipInfo and C_TooltipInfo.GetBagItem then
+        local data = C_TooltipInfo.GetBagItem(bag, slot)
+        for _, line in ipairs(data and data.lines or {}) do
+            if line.leftText and not C.IsSecret(line.leftText) then lines[#lines + 1] = line.leftText end
+        end
+    else
+        scanTip = scanTip or CreateFrame("GameTooltip", "BobberBuddyScanTip", nil, "GameTooltipTemplate")
+        scanTip:SetOwner(WorldFrame, "ANCHOR_NONE")
+        scanTip:ClearLines()
+        scanTip:SetBagItem(bag, slot)
+        for i = 1, scanTip:NumLines() do
+            local fs = _G["BobberBuddyScanTipTextLeft" .. i]
+            local text = fs and fs:GetText()
+            if text then lines[#lines + 1] = text end
+        end
+        scanTip:Hide()
+    end
+    return lines
+end
+
 local function StartsWith(text, prefix)
     return text:sub(1, #prefix) == prefix
 end
 
 -- The number that goes with "Fishing": "+5 Fishing", "Fishing +5", "Fishing skill by 10"
 local function FishingAmount(lower, pos)
-    local before = lower:sub(1, pos - 1):match("(%d+)%D*$")
+    local head = lower:sub(1, pos - 1)
+    -- A number right before the word: "+5 Fishing", "gain 15 Fishing skill for 30 min"
+    local adjacent = head:match("(%d+)%s*$")
+    if adjacent then return tonumber(adjacent) end
+    local before = head:match("(%d+)%D*$")
     local after = lower:sub(pos):match("^%D*(%d+)")
-    -- Prefer a "+N" right before the word, otherwise the first number after it
-    if before and lower:sub(1, pos - 1):match("%+%s*" .. before .. "%D*$") then
+    -- Then a "+N" a little before the word, otherwise the first number after it
+    if before and head:match("%+%s*" .. before .. "%D*$") then
         return tonumber(before)
     end
     return tonumber(after or before)
@@ -158,7 +187,8 @@ end
 -- Builds a macro that equips everything better than what's worn, or nil if nothing to do.
 -- Also returns { {slot, id}, ... } so the swap can be checked afterwards.
 -- includeGear: put on clothes/rings/trinkets even if the setting is off (the tracker's gear button)
-function BB:BuildGearMacro(includeGear)
+-- poleOnly: just the pole, nothing else (the race key)
+function BB:BuildGearMacro(includeGear, poleOnly)
     local lines, attempts = {}, {}
 
     -- No pole in your hands means you're in your normal outfit: forget anything saved from an
@@ -183,7 +213,7 @@ function BB:BuildGearMacro(includeGear)
     end
 
     -- Clothes, rings, trinkets
-    if includeGear or self:GetSetting("enableFishingGear") then
+    if not poleOnly and (includeGear or self:GetSetting("enableFishingGear")) then
         local candidates = {} -- equipLoc -> { {id, bonus}, ... }
         self.ForEachBagItem(function(itemID)
             local _, _, _, equipLoc = C.GetItemInfoInstant(itemID)
@@ -358,15 +388,131 @@ function BB:IsBuffItemActive(itemID)
     return used ~= nil and time() - used < duration
 end
 
--- Currently sitting and eating/drinking something we used? Don't interrupt it.
-function BB:IsEating()
-    local pending = self.pendingBuff
-    if not pending then return false end
-    local aura = GetPlayerAura(pending.spellID)
-    -- The eating aura is short; a long aura is the buff itself
-    return aura ~= nil and aura.duration ~= nil and not C.IsSecret(aura.duration) and aura.duration <= 35
+-- Names of the "sitting and eating/drinking" auras, in your game's language
+local eatingNames
+local function GetEatingNames()
+    if not eatingNames then
+        eatingNames = { Food = true, Drink = true, ["Food & Drink"] = true, Refreshment = true }
+        for _, spellID in ipairs({ 433, 430 }) do -- Food, Drink
+            local name = C.GetSpellName(spellID)
+            if name and not C.IsSecret(name) then eatingNames[name] = true end
+        end
+    end
+    return eatingNames
 end
 
+-- The eating aura is short (about 30 seconds); a long aura from the same item is the buff itself
+local EATING_MAX_DURATION = 35
+
+local function AuraIsEating(name, duration, spellID, pending)
+    if C.IsSecret(name) then name = nil end
+    if C.IsSecret(spellID) then spellID = nil end
+    if name and GetEatingNames()[name] then return true end
+    if not pending then return false end
+    local matches = (pending.spellID ~= nil and spellID == pending.spellID)
+        or (pending.spellName ~= nil and name == pending.spellName)
+    if not matches then return false end
+    -- Duration the game won't show us: assume eating, so the key never stands you up by mistake
+    if duration == nil or C.IsSecret(duration) then return true end
+    return duration > 0 and duration <= EATING_MAX_DURATION
+end
+
+-- When a timed aura went on (GetTime() scale), or nil if the game won't say
+local function AuraStart(expires, duration)
+    if C.IsSecret(expires) or C.IsSecret(duration) or not expires or not duration then return nil end
+    if expires == 0 or duration == 0 then return nil end
+    return expires - duration
+end
+
+-- Reads every buff; secret (hidden) values make comparisons error, so callers wrap this in pcall.
+-- Returns whether you're eating, and when the latest eating aura started (nil if unknown)
+local function ScanForEating(pending)
+    local eating, started = false, nil
+    local function see(name, duration, spellID, expires)
+        if not AuraIsEating(name, duration, spellID, pending) then return end
+        eating = true
+        local start = AuraStart(expires, duration)
+        if start and (not started or start > started) then started = start end
+    end
+    if C_UnitAuras and C_UnitAuras.GetAuraDataByIndex then
+        for i = 1, 40 do
+            local aura = C_UnitAuras.GetAuraDataByIndex("player", i, "HELPFUL")
+            if not aura then break end
+            see(aura.name, aura.duration, aura.spellId, aura.expirationTime)
+        end
+    elseif UnitBuff then
+        for i = 1, 40 do
+            local name, _, _, _, duration, expires, _, _, _, spellID = UnitBuff("player", i)
+            if not name then break end
+            see(name, duration, spellID, expires)
+        end
+    end
+    return eating, started
+end
+
+-- Between the food press and the game confirming it (the item's cast succeeding and your buffs
+-- updating) a press could still stand you up, so that moment counts as eating. It normally lasts
+-- about your latency; this is only the longest we'll wait if the confirmation never comes.
+local EATING_CONFIRM_TIMEOUT = 1
+
+-- Sitting and eating or drinking anything (ours or food you ate yourself)? Don't interrupt it.
+function BB:IsEating()
+    local pending = self.pendingBuff
+    if pending and not pending.settled and GetTime() - pending.time < EATING_CONFIRM_TIMEOUT then
+        return true
+    end
+    -- Food can't be eaten in combat, and buff details are hidden from addons there
+    if InCombatLockdown() then return false end
+    local ok, eating, started = pcall(ScanForEating, pending)
+    if not (ok and eating) then return false end
+    -- The fishing buff arrives a few seconds into a meal and stays if you stand up, so once it's on
+    -- there's nothing left to wait for. A buff that went on since you sat down is this meal's,
+    -- however you ate it; an older one you already had doesn't count.
+    local need = pending and pending.id and BB:GetFishingInfo(pending.id).use
+    local now = GetTime()
+    for _, buff in ipairs(BB:GetFishingBuffs(BB:GetFishingSpellName():lower())) do
+        if not buff.eating then
+            if started and buff.applied and buff.applied >= started - 1 then return false end
+            -- Start times unreadable: go by the food the key used
+            if need and buff.amount >= need and (not buff.expires or buff.expires - now > 60) then return false end
+        end
+    end
+    return true
+end
+
+-- How much time a lure or buff needs left to cover your next cast. Fish rarely bite near the
+-- end of a cast, so once you've made a few catches this is how late your bites usually come
+-- (the 90th percentile of your recent catches, so one slow reaction doesn't stretch it),
+-- otherwise the whole cast. Plus a little time to press the key.
+local DEFAULT_CAST_LENGTH = 30
+local REBUFF_MARGIN = 3
+local MIN_BITES = 5
+
+-- Seconds into a cast your fish usually bite by, and how many catches that's from (nil if too few yet)
+function BB:GetLateBite()
+    local bites = self.db and self.db.biteTimes
+    if not bites or #bites < MIN_BITES then return nil end
+    local sorted = {}
+    for i, t in ipairs(bites) do sorted[i] = t end
+    table.sort(sorted)
+    return sorted[math.ceil(#sorted * 0.9)], #sorted
+end
+
+function BB:GetRebuffWindow()
+    local castLength = self.fishingCastLength or DEFAULT_CAST_LENGTH
+    local lateBite = self:GetLateBite()
+    return math.min(castLength, lateBite or castLength) + REBUFF_MARGIN
+end
+
+-- After trying to put a stronger buff over a weaker one, wait this long before trying that item
+-- again (in case the game won't let it replace the one you have)
+local UPGRADE_RETRY = 60
+
+local NewBuffCameFrom -- defined below, with the buff-name reader it uses
+
+-- What the fishing key should eat or drink now, or nil:
+--  * no fishing buff that will last through your next cast -> your best fishing food
+--  * "best buff over existing" on and your best food beats the buff you have -> that food
 function BB:FindBuffItem()
     local best, bestBonus = nil, 0
     self.ForEachBagItem(function(itemID)
@@ -375,13 +521,113 @@ function BB:FindBuffItem()
             best, bestBonus = itemID, info.use
         end
     end)
-    if best and not self:IsBuffItemActive(best) then return best end
+    if not best then return nil end
+
+    -- No way to read buffs on this client: fall back to when we last used the item
+    if not self:CanReadBuffs() then
+        if not self:IsBuffItemActive(best) then return best end
+        return nil
+    end
+
+    local now, window = GetTime(), self:GetRebuffWindow()
+    local current = 0 -- strongest fishing buff that will still be on when the next cast ends
+    for _, buff in ipairs(self:GetFishingBuffs(self:GetFishingSpellName():lower())) do
+        if not buff.eating and (not buff.expires or buff.expires - now > window) then
+            current = math.max(current, buff.amount)
+        end
+    end
+    if current == 0 then
+        local used = self.db.buffUsed[best]
+        local duration = self:GetFishingInfo(best).duration or 600
+        if used and time() - used < duration and NewBuffCameFrom(best, window) then return nil end
+        if self.buffFound then self.buffFound[best] = nil end
+        return best
+    end
+    if self:GetSetting("buffBestOverExisting") and bestBonus > current then
+        local used = self.db.buffUsed[best]
+        if not used or time() - used > UPGRADE_RETRY then return best end
+    end
+end
+
+-- Names of your helpful auras that aren't the short "sitting and eating" one (nil if they can't be read)
+local function ReadBuffNames()
+    if not (C_UnitAuras and C_UnitAuras.GetAuraDataByIndex) or InCombatLockdown() then return nil end
+    local names, eating = {}, GetEatingNames()
+    for i = 1, 40 do
+        local ok, aura = pcall(C_UnitAuras.GetAuraDataByIndex, "player", i, "HELPFUL")
+        if not ok or not aura then break end
+        local name = aura.name
+        if name and not C.IsSecret(name) and not eating[name] then
+            local expires = aura.expirationTime
+            if C.IsSecret(expires) or not expires or expires == 0 then expires = nil end
+            names[name] = expires or true
+        end
+    end
+    return names
+end
+
+-- When the tooltip of the buff that came from eating can't be read, a new long aura that wasn't
+-- on before we ate still shows the food worked, so the key doesn't eat again
+local FALLBACK_SECONDS = 90 -- how long after eating the new buff is looked for
+NewBuffCameFrom = function(itemID, window)
+    local now = ReadBuffNames()
+    if not now then return false end
+    local t = GetTime()
+    local function Lasting(name)
+        local expires = now[name]
+        return expires ~= nil and (expires == true or expires - t > window)
+    end
+    -- Once found, only that buff counts: when it's gone (cancelled, died) the food is needed again
+    local found = BB.buffFound and BB.buffFound[itemID]
+    if found then
+        if Lasting(found) then return true end
+        BB.buffFound[itemID] = nil
+        return false
+    end
+    local before = BB.buffBefore and BB.buffBefore[itemID]
+    local used = BB.db.buffUsed[itemID]
+    if not before or not used or time() - used > FALLBACK_SECONDS then return false end
+    for name in pairs(now) do
+        if not before[name] and Lasting(name) then
+            BB.buffFound = BB.buffFound or {}
+            BB.buffFound[itemID] = name
+            return true
+        end
+    end
+    return false
 end
 
 function BB:MarkBuffUsed(itemID)
-    local _, spellID = C.GetItemSpell(itemID)
-    self.pendingBuff = { id = itemID, spellID = spellID }
+    self.buffBefore = self.buffBefore or {}
+    self.buffBefore[itemID] = ReadBuffNames()
+    if self.buffFound then self.buffFound[itemID] = nil end
+    local spellName, spellID = C.GetItemSpell(itemID)
+    self.pendingBuff = { id = itemID, spellID = spellID, spellName = spellName, time = GetTime() }
     self.db.buffUsed[itemID] = time()
+end
+
+local function IsPendingBuffSpell(pending, spellID)
+    if not pending or not spellID or C.IsSecret(spellID) then return false end
+    if pending.spellID and spellID == pending.spellID then return true end
+    local name = pending.spellName and C.GetSpellName(spellID)
+    return name ~= nil and not C.IsSecret(name) and name == pending.spellName
+end
+
+-- The food or drink went through: the buff arrives with the next buff update, and from then on
+-- the buff itself says whether you're sitting and eating
+function BB:OnBuffCastSucceeded(spellID)
+    local pending = self.pendingBuff
+    if not IsPendingBuffSpell(pending, spellID) then return end
+    pending.succeeded = true
+    -- The buff update may have come first: if the buff is already on, we're done waiting
+    local ok, eating = pcall(ScanForEating, pending)
+    local okBuff, buff = pcall(GetPlayerAura, pending.spellID)
+    if (ok and eating) or (okBuff and buff ~= nil) then pending.settled = true end
+end
+
+function BB:OnPlayerAuraChanged()
+    local pending = self.pendingBuff
+    if pending and pending.succeeded then pending.settled = true end
 end
 
 -- If using the item failed (moved, in combat...), allow trying again
@@ -470,29 +716,101 @@ end
 -- addons in combat (and some buffs always), and reading them then is an error, so in combat - or
 -- if a read is refused - this keeps the last list it could read.
 local lastFishingBuffs = {}
+-- spell ID -> Fishing it adds (false = none), so each buff's tooltip is read once, not every press
+local buffAmounts = {}
+local buffMisses = {} -- spell ID -> when its tooltip last showed no Fishing; read again after a while
+local MISS_RETRY = 2
+
+local function AuraFishingAmount(index, aura, fishing)
+    local spellID = aura.spellId
+    if C.IsSecret(spellID) then spellID = nil end
+    if spellID and buffAmounts[spellID] then return buffAmounts[spellID] end
+    if spellID and buffAmounts[spellID] == false and GetTime() - (buffMisses[spellID] or 0) < MISS_RETRY then return nil end
+    local lines = GetAuraLines(index, aura)
+    local amount
+    for j = 2, #lines do
+        local lower = lines[j]:lower()
+        local pos = lower:find(fishing, 1, true)
+        amount = pos and FishingAmount(lower, pos)
+        if amount then break end
+    end
+    if spellID and #lines > 1 then
+        buffAmounts[spellID] = amount or false
+        buffMisses[spellID] = GetTime()
+    end
+    return amount
+end
+
+-- Each fishing buff: { name, amount, icon, expires (GetTime() it runs out, nil if it doesn't),
+-- eating (the short "sitting and eating" aura, whose tooltip also mentions the Fishing it will give) }
 local function ReadFishingBuffs(fishing)
     local buffs = {}
     for i = 1, 40 do
         local aura = C_UnitAuras.GetAuraDataByIndex("player", i, "HELPFUL")
         if not aura then break end
         if aura.name and not C.IsSecret(aura.name) then
-            local lines = GetAuraLines(i, aura)
-            for j = 2, #lines do
-                local lower = lines[j]:lower()
-                local pos = lower:find(fishing, 1, true)
-                local amount = pos and FishingAmount(lower, pos)
-                if amount then
-                    buffs[#buffs + 1] = { name = aura.name, amount = amount, icon = aura.icon }
-                    break
-                end
+            local amount = AuraFishingAmount(i, aura, fishing)
+            if amount then
+                local expires = aura.expirationTime
+                if C.IsSecret(expires) or not expires or expires == 0 then expires = nil end
+                buffs[#buffs + 1] = { name = aura.name, amount = amount, icon = aura.icon,
+                    expires = expires, applied = AuraStart(aura.expirationTime, aura.duration), eating = GetEatingNames()[aura.name] == true }
             end
         end
     end
     return buffs
 end
 
+-- /bb buffs: what the key sees when it decides whether to eat
+function BB:PrintBuffStatus()
+    local function say(t) print(t) end
+    say("|cFF80FF80Bobber Buddy buffs:|r")
+    if not self:CanReadBuffs() then say("  This client can't read buffs.") return end
+    if InCombatLockdown() then say("  In combat: buffs can't be read.") return end
+    local fishing = self:GetFishingSpellName():lower()
+    local now, window = GetTime(), self:GetRebuffWindow()
+    for i = 1, 40 do
+        local aura = C_UnitAuras.GetAuraDataByIndex("player", i, "HELPFUL")
+        if not aura then break end
+        local name = (aura.name and not C.IsSecret(aura.name)) and aura.name or "?"
+        local amount = AuraFishingAmount(i, aura, fishing)
+        local expires = aura.expirationTime
+        local left = (expires and not C.IsSecret(expires) and expires > 0) and string.format("%.0fs left", expires - now) or "no timer"
+        say(string.format("  %s: fishing %s, %s%s", name, amount and ("+" .. amount) or "none", left,
+            GetEatingNames()[name] and " (eating aura)" or ""))
+    end
+    local ok, result = pcall(ReadFishingBuffs, fishing)
+    if not ok then
+        say("  |cFFFF4040Reading your buffs failed:|r " .. tostring(result))
+        say("  (the key then keeps its last list of " .. #lastFishingBuffs .. " fishing buff(s))")
+    else
+        say("  Fishing buffs the key counts: " .. #result)
+        for _, b in ipairs(result) do
+            say(string.format("    %s +%d, %s%s", b.name, b.amount,
+                b.expires and string.format("%.0fs left", b.expires - now) or "no timer", b.eating and " (eating)" or ""))
+        end
+    end
+    say("  Last list kept by the key: " .. #lastFishingBuffs .. " buff(s)")
+    local best, bestBonus
+    self.ForEachBagItem(function(itemID)
+        local info = self:GetFishingInfo(itemID)
+        if not info.isLure and info.use > 0 and (not bestBonus or info.use > bestBonus) then best, bestBonus = itemID, info.use end
+    end)
+    say("  Best fishing food in bags: " .. (best and (select(1, C.GetItemName and C.GetItemName(best)) or best) .. " (+" .. bestBonus .. ")" or "none") ..
+        "; usable: " .. tostring(best and self:CanUseItem(best) or false))
+    say("  Setting 'use buff items': " .. tostring(self:GetSetting("enableBuffItems")) ..
+        ", best over existing: " .. tostring(self:GetSetting("buffBestOverExisting")))
+    local item = self:FindBuffItem()
+    say("  Needs to eat now: " .. (item and (C.GetItemName and C.GetItemName(item) or tostring(item)) or "no") ..
+        "  (renews with under " .. math.floor(window) .. "s left)")
+end
+
+function BB:CanReadBuffs()
+    return C_UnitAuras ~= nil and C_UnitAuras.GetAuraDataByIndex ~= nil
+end
+
 function BB:GetFishingBuffs(fishing)
-    if not (C_UnitAuras and C_UnitAuras.GetAuraDataByIndex) or InCombatLockdown() then
+    if not self:CanReadBuffs() or InCombatLockdown() then
         return lastFishingBuffs
     end
     local ok, buffs = pcall(ReadFishingBuffs, fishing)
@@ -542,7 +860,7 @@ function BB:GetFishingSkillBreakdown()
 
     -- Buffs (fishing food and drink, and anything else that mentions Fishing)
     for _, buff in ipairs(self:GetFishingBuffs(fishing)) do
-        Add(buff.name, buff.amount, buff.icon)
+        if not buff.eating then Add(buff.name, buff.amount, buff.icon) end -- not yours until you've eaten
     end
 
     return list, total

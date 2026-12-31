@@ -58,6 +58,13 @@ function BB:InitFishTracker()
         if event == "UNIT_SPELLCAST_CHANNEL_START" then
             local _, _, spellID = ...
             if BB:IsFishingSpell(spellID) then
+                -- Remember how long a cast lasts, so buffs are renewed before one that would run out mid-cast
+                local _, _, _, startMS, endMS = UnitChannelInfo("player")
+                if type(startMS) == "number" and type(endMS) == "number" and not BB.compat.IsSecret(startMS)
+                    and not BB.compat.IsSecret(endMS) and endMS > startMS then
+                    BB.fishingCastLength = (endMS - startMS) / 1000
+                end
+                BB.castStartedAt = GetTime()
                 BB:TrackFishingCast()
                 BB:StartReelMode()
                 BB:StartFishingSound()
@@ -79,6 +86,7 @@ function BB:InitFishTracker()
         elseif event == "UNIT_SPELLCAST_SUCCEEDED" then
             local _, _, spellID = ...
             BB:OnLureCastSucceeded(spellID)
+            BB:OnBuffCastSucceeded(spellID)
         elseif event == "UNIT_SPELLCAST_FAILED" or event == "UNIT_SPELLCAST_INTERRUPTED" then
             local _, _, spellID = ...
             BB:OnSpellFailed(spellID)
@@ -87,8 +95,10 @@ function BB:InitFishTracker()
             BB:RestoreSound() -- you'll want to hear the fight
         elseif event == "LOOT_OPENED" then
             -- A loot window you leave open (no auto-loot) can be picked from later
-            BB.fishingLootOpen = BB:IsRecentFishing()
+            BB:OnLootWindowOpened()
+            BB.fishingLootOpen = BB:IsRecentFishing() and not BB.containerLootOpen
         elseif event == "LOOT_CLOSED" then
+            BB:OnLootWindowClosed()
             BB.fishingLootOpen = false
         elseif event == "CHAT_MSG_LOOT" then
             BB:OnLootMessage(...)
@@ -97,6 +107,7 @@ function BB:InitFishTracker()
         elseif event == "SKILL_LINES_CHANGED" or event == "PLAYER_ENTERING_WORLD" then
             BB:RefreshFishingSkill()
         elseif event == "UNIT_INVENTORY_CHANGED" or event == "UNIT_AURA" then
+            if event == "UNIT_AURA" then BB:OnPlayerAuraChanged() end
             -- Gear, lures and buff food change the bonus; re-read it shortly after (once per burst)
             if not BB.skillRefreshPending then
                 BB.skillRefreshPending = true
@@ -129,15 +140,23 @@ end
 
 function BB:OnLootMessage(message)
     if not message or BB.compat.IsSecret(message) then return end
-    if not (self.fishingLootOpen or self:IsRecentFishing()) then return end
+    local fromBox = self:IsContainerLoot()
+    if not (fromBox or self.fishingLootOpen or self:IsRecentFishing()) then return end
 
     for _, pattern in ipairs(LOOT_PATTERNS) do
         local item, quantity = message:match(pattern)
         if item then
             local name = item:match("%[(.-)%]") or item
             local itemID = tonumber(item:match("|Hitem:(%d+)"))
+            if fromBox then
+                -- Out of a box you fished up: it takes the box's place in your list and log
+                self:AddBoxContents(name, tonumber(quantity) or 1, itemID)
+                return
+            end
             self:CountCatch()
             self:AddFishToDatabase(name, tonumber(quantity) or 1, self.cache.lastZone or GetRealZoneText() or "Unknown", itemID)
+            local qty = tonumber(quantity) or 1
+            self:ShowCatchPopup("catch", name, qty, itemID, nil, nil, self.db.fishData.lifetime[name] == qty)
             return
         end
     end
@@ -153,15 +172,22 @@ end
 
 function BB:OnMoneyMessage(message)
     if not message or BB.compat.IsSecret(message) then return end
-    if not (self.fishingLootOpen or self:IsRecentFishing()) then return end
+    local fromBox = self:IsContainerLoot()
+    if not (fromBox or self.fishingLootOpen or self:IsRecentFishing()) then return end
     local copper = 0
     for _, entry in ipairs(MONEY_PATTERNS) do
         local amount = message:match(entry[1])
         if amount then copper = copper + tonumber(amount) * entry[2] end
     end
     if copper > 0 then
+        if fromBox then
+            self:AddBoxCoins(copper)
+            if self.lootBox then self:ShowCatchPopup("money", nil, 1, nil, nil, copper) end
+            return
+        end
         self:CountCatch()
         self:AddFishingMoney(copper)
+        self:ShowCatchPopup("money", nil, 1, nil, nil, copper)
     end
 end
 

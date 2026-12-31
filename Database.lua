@@ -33,6 +33,7 @@ local defaultDB = {
     buffUsed = {},  -- itemID -> time you last used that fishing buff item
     mutedSounds = {}, -- sound groups currently muted by us (so a reload can unmute them)
     fishingSkill = { ups = {} }, -- rank, max, and recent skill-ups { time, casts } for the estimate
+    biteTimes = {}, -- seconds into the cast you reeled in, for your recent catches (newest last)
 }
 
 -- Session-only state
@@ -168,6 +169,28 @@ function BB:AddFishToDatabase(fishName, quantity, zone, itemID)
     self:UpdateFishTrackerUI()
 end
 
+-- Take a catch back out (a box you opened is replaced by what was inside it). Counts never go
+-- below zero, and an item you no longer have any of leaves the list and log.
+function BB:RemoveFishFromDatabase(fishName, quantity, zone)
+    local data = self.db.fishData
+    local function Take(list, key)
+        local count = list[key]
+        if not count then return 0 end
+        local taken = math.min(count, quantity)
+        list[key] = (count - taken > 0) and (count - taken) or nil
+        return taken
+    end
+    Take(data.session, fishName)
+    local taken = Take(data.lifetime, fishName)
+    if data.zoneData[zone] then Take(data.zoneData[zone], fishName) end
+    if not data.lifetime[fishName] then
+        data.lastCaught[fishName], data.firstCaught[fishName] = nil, nil
+    end
+    data.totalCaught = math.max(0, data.totalCaught - taken)
+    if self.UpdateFishingLog then self:UpdateFishingLog() end
+    self:UpdateFishTrackerUI()
+end
+
 -- Coins looted while fishing (counted toward session value)
 function BB:AddFishingMoney(copper)
     self.cache.sessionMoney = (self.cache.sessionMoney or 0) + copper
@@ -201,6 +224,7 @@ function BB:ClearAllData()
     stats.luresUsed = 0
     wipe(stats.zoneTime)
     wipe(self.db.fishingSkill.ups) -- they were measured against the time and casts just reset
+    wipe(self.db.biteTimes)
     if self.cache.isFishing then
         self.cache.fishingStart = time() -- don't re-add the part of this cast before the reset
     end
@@ -283,10 +307,20 @@ function BB:GetTimeSpentFishing()
 end
 
 -- One catch per cast, however many items (or coins) it brought up
+local BITE_TIMES_KEPT = 30
+
 function BB:CountCatch()
     if self.cache.catchCounted then return end
     self.cache.catchCounted = true
     self.db.stats.fishingCatches = (self.db.stats.fishingCatches or 0) + 1
+
+    -- How far into the cast you reeled this one in (the bite, plus your reaction time)
+    local start, stop = self.castStartedAt, self.lastFishingStop
+    if start and stop and stop > start then
+        local bites = self.db.biteTimes
+        bites[#bites + 1] = stop - start
+        while #bites > BITE_TIMES_KEPT do table.remove(bites, 1) end
+    end
 end
 
 function BB:TrackLureUsage()

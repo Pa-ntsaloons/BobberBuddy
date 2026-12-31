@@ -258,14 +258,19 @@ function BB:InitSettings()
     -- Checkboxes
     local checkboxes = {
         CreateCheckbox(panel, "Automatically apply fishing lures",
-            "When your pole has no lure, the fishing key applies the best lure in your bags first.",
+            "When your pole has no lure, or its lure would run out before your next fish is likely to bite, the fishing key applies the best lure in your bags first. Bobber Buddy learns how late into a cast your fish bite (see /bb lure).",
             "enableAutoLure"),
         CreateCheckbox(panel, "Wear fishing gear",
             "Puts on any hats, boots, gloves, rings or trinkets in your bags that add Fishing skill. Use /bb gear (or its key binding) to swap back.",
             "enableFishingGear"),
         CreateCheckbox(panel, "Use fishing buff food and drink",
-            "Eats or drinks the best item in your bags that adds Fishing skill, when its buff isn't already active.",
+            "Eats or drinks the best item in your bags that adds Fishing skill when you have no fishing buff, " ..
+            "or when yours would run out before your next fish is likely to bite.",
             "enableBuffItems"),
+        CreateCheckbox(panel, "Use your best fishing food over a weaker buff",
+            "If the best fishing food or drink in your bags adds more Fishing than the buff you already have, " ..
+            "use it anyway. Untick to keep any fishing buff until it's about to run out.",
+            "buffBestOverExisting"),
         CreateCheckbox(panel, "Make the bobber easier to hear",
             "While fishing, mutes music, ambience and dialog and turns sound effects up to full. Your volumes come back a little after your last cast (you can set how long below), or as soon as you enter combat.",
             "fishingSound", function()
@@ -274,6 +279,21 @@ function BB:InitSettings()
         CreateCheckbox(panel, "One-key reel in",
             "While your bobber is out, the fishing key acts as Interact With Target, so pressing it again when the bobber splashes reels in your catch.",
             "oneKeyReel"),
+        CreateCheckbox(panel, "Open boxes with the fishing key",
+            "Before casting, the fishing key opens one clam, crate, chest or bloated fish you fished up (one per press). " ..
+            "Only things in your fishing log are opened, never lockboxes or bags from anywhere else. " ..
+            "Nothing is opened at a vendor, bank, mailbox or trade window, or when your bags are full.",
+            "openWithFishingKey"),
+        CreateCheckbox(panel, "Unlock locked boxes too",
+            "When a box you fished up is locked, the fishing key unlocks it first with Pick Lock, or the weakest skeleton key " ..
+            "or seaforium charge in your bags that's strong enough. The next press opens it. " ..
+            "The \"Open a box\" key always does this, whether or not this is ticked.",
+            "unlockBoxes"),
+        CreateCheckbox(panel, "Open boxes by themselves (WoW Forever)",
+            "Opens unlocked boxes you fished up as soon as they land in your bags, without a key press. " ..
+            "Only WoW Forever allows this; on Retail the game blocks it, so use the fishing key or the \"Open a box\" key there. " ..
+            "Locked boxes always need a key press, because unlocking is a spell.",
+            "autoOpenBoxes", function() BB:TryAutoOpen() end),
         CreateCheckbox(panel, "Show fish tracker window",
             "Shows the window listing what you've caught this session.",
             "showTracker", function() BB:UpdateTrackerVisibility() end),
@@ -294,6 +314,16 @@ function BB:InitSettings()
             "Left-click opens your fishing log, shift-click the tracker, right-click these settings, and ctrl-click swaps back to normal gear. Drag to move it. You can also type /bb minimap.",
             "showMinimapButton", function() BB:UpdateMinimapButton() end),
     }
+    -- Opening by itself only works on WoW Forever; grey it out elsewhere
+    for _, cb in ipairs(checkboxes) do
+        if cb.settingKey == "autoOpenBoxes" and not BB:CanAutoOpen() then
+            cb:Disable()
+            local text = cb.text or cb.Text
+            if text then text:SetText("Open boxes by themselves (WoW Forever only)") end
+            if text and text.SetTextColor then text:SetTextColor(0.5, 0.5, 0.5) end
+        end
+    end
+
     local last = version
     for i, cb in ipairs(checkboxes) do
         cb:SetPoint("TOPLEFT", last, "BOTTOMLEFT", i == 1 and -2 or 0, i == 1 and -16 or -4)
@@ -324,6 +354,7 @@ function BB:InitSettings()
             end)
         end
         Add("Automatic", "auto")
+        Add("Latest (newest price)", "latest")
         for _, source in ipairs(BB.PRICE_SOURCES) do
             local installed = source.installed()
             local radio = Add(source.label .. (installed and "" or " (not installed)"), source.key)
@@ -332,10 +363,63 @@ function BB:InitSettings()
     end)
     pricesMenu:HookScript("OnEnter", function(self)
         GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
-        GameTooltip:SetText("Automatic uses Auction Sage, Auctionator or TradeSkillMaster when you have one of them (in that order), and the built-in scanner when you don't.", nil, nil, nil, nil, true)
+        GameTooltip:SetText("Automatic uses Auction Sage, Auctionator or TradeSkillMaster when you have one of them (in that order), and the built-in scanner when you don't. Latest asks every one you have and takes the newest price for each item. Whichever you pick, an item it has no price for (before a first scan, say) uses the next one that does.", nil, nil, nil, nil, true)
         GameTooltip:Show()
     end)
     pricesMenu:HookScript("OnLeave", GameTooltip_Hide)
+
+    -- The card of what you just caught or opened: which side of the tracker, or off
+    local popup = CreateFrame("Frame", nil, panel)
+    popup:SetSize(310, 46)
+    popup:SetPoint("TOPLEFT", last, "BOTTOMLEFT", 0, -8)
+    last = popup
+    local popupTitle = popup:CreateFontString(nil, "ARTWORK", "GameFontNormal")
+    popupTitle:SetPoint("TOPLEFT", 2, 0)
+    popupTitle:SetText("Show catch pop-up:")
+    local popupMenu = CreateFrame("DropdownButton", nil, popup, "WowStyle1DropdownTemplate")
+    popupMenu:SetWidth(200)
+    popupMenu:SetPoint("TOPLEFT", 2, -18)
+    popupMenu:SetupMenu(function(_, root)
+        for _, option in ipairs({ { "On the right of the tracker", "right" }, { "On the left of the tracker", "left" },
+            { "Off", "off" } }) do
+            root:CreateRadio(option[1], function() return BB:GetCatchPopupSide() == option[2] end, function()
+                BB:SetSetting("catchPopupSide", option[2])
+                BB:RefreshCatchPopup()
+            end)
+        end
+    end)
+    popupMenu:HookScript("OnEnter", function(self)
+        GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
+        GameTooltip:SetText("A card beside the tracker window for a few seconds: what you just fished up, or what came out of a box you opened.", nil, nil, nil, nil, true)
+        GameTooltip:Show()
+    end)
+    popupMenu:HookScript("OnLeave", GameTooltip_Hide)
+
+    -- Fading the interface out while you fish
+    local hide = CreateFrame("Frame", nil, panel)
+    hide:SetSize(310, 46)
+    hide:SetPoint("TOPLEFT", last, "BOTTOMLEFT", 0, -8)
+    last = hide
+    local hideTitle = hide:CreateFontString(nil, "ARTWORK", "GameFontNormal")
+    hideTitle:SetPoint("TOPLEFT", 2, 0)
+    hideTitle:SetText("While fishing, hide:")
+    local hideMenu = CreateFrame("DropdownButton", nil, hide, "WowStyle1DropdownTemplate")
+    hideMenu:SetWidth(290)
+    hideMenu:SetPoint("TOPLEFT", 2, -18)
+    hideMenu:SetupMenu(function(_, root)
+        for _, option in ipairs(BB.HIDE_UI_CHOICES) do
+            root:CreateRadio(option[1], function() return BB:GetSetting("hideUIMode") == option[2] end, function()
+                BB:ShowUIAfterFishing()
+                BB:SetSetting("hideUIMode", option[2])
+            end)
+        end
+    end)
+    hideMenu:HookScript("OnEnter", function(self)
+        GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
+        GameTooltip:SetText("Casting hides the interface. It comes back when you stop fishing for a while, enter combat or unequip the pole, and also if you open your bags, the game menu or the map, or start typing in chat. Bobber Buddy's windows always show. The loot window is hidden only when boxes open by themselves and auto loot is on.", nil, nil, nil, nil, true)
+        GameTooltip:Show()
+    end)
+    hideMenu:HookScript("OnLeave", GameTooltip_Hide)
 
     -- Second column: sounds to mute while fishing
     local muteTitle = panel:CreateFontString(nil, "ARTWORK", "GameFontNormal")
@@ -492,6 +576,25 @@ function BB:InitSettings()
             "Casting again within this time keeps everything as it is. Entering combat always brings sound back right away.",
     })
 
+    -- How long after your last cast the hidden interface comes back
+    below = CreateSlider(below, {
+        label = "Interface comes back after", min = 2, max = 60, step = 1, lowText = "2 sec", highText = "1 min", unit = "sec",
+        format = function(v) return v .. " sec" end,
+        load = function() return BB:GetSetting("hideUIDelay") or 10 end,
+        save = function(v) BB:SetSetting("hideUIDelay", v) end,
+        tooltip = "How long after you stop fishing before the hidden interface comes back. Eating, putting a lure " ..
+            "on and pressing the fishing key all count as still fishing.",
+    })
+
+    below = CreateSlider(below, {
+        label = "Warn at free bag slots", min = 0, max = 20, step = 1, lowText = "Off", highText = "20", unit = "slots",
+        format = function(v) return v == 0 and "Off" or tostring(v) end,
+        load = function() return BB:GetSetting("bagWarnSlots") or 3 end,
+        save = function(v) BB:SetSetting("bagWarnSlots", v) end,
+        tooltip = "While fishing, a warning near the top of the screen when your empty bag slots drop to this " ..
+            "many, and again as each one fills. 0 turns it off.",
+    })
+
     -- Taken off auction prices
     below = CreateSlider(below, {
         label = "Auction house cut", min = 0, max = 20, step = 1, lowText = "0%", highText = "20%", unit = "%",
@@ -499,6 +602,29 @@ function BB:InitSettings()
         load = function() return BB:GetSetting("ahCut") end,
         save = function(v) BB:SetSetting("ahCut", v) end,
         tooltip = "The share of a sale the auction house keeps. It's taken off auction prices, as you don't get it.",
+    })
+
+    -- Iron Oven: how much profit to give up so the dishes sell at about the same time
+    below = CreateSlider(below, {
+        label = "Oven plan: profit kept", min = 50, max = 100, step = 5, lowText = "50%", highText = "100%", unit = "%",
+        format = function(v) return v == 100 and "100% (profit only)" or (v .. "%") end,
+        load = function() return BB:GetSetting("ovenKeepPercent") or 90 end,
+        save = function(v) BB:SetSetting("ovenKeepPercent", v) end,
+        tooltip = "The Iron Oven plan picks the cooks that earn most, but dishes that sell slowly pile up. With less " ..
+            "than 100% it makes fewer of the slow sellers and more of the fast ones, so everything sells in about the " ..
+            "same number of days, as long as the plan keeps at least this share of the greedy plan's profit. " ..
+            "Needs TradeSkillMaster for how fast each dish sells. 100% turns it off.",
+    })
+
+    -- Oven time a bank trip takes, for the Iron Oven plans
+    below = CreateSlider(below, {
+        label = "Bank trip time", min = 10, max = 60, step = 5, lowText = "10 sec", highText = "60 sec", unit = "sec",
+        format = function(v) return v .. " sec" end,
+        load = function() return BB:GetSetting("bankTripSeconds") or 10 end,
+        save = function(v) BB:SetSetting("bankTripSeconds", math.max(10, math.floor(v / 5 + 0.5) * 5)) end,
+        tooltip = "How much of the Iron Oven's 15 minutes one trip to the bank costs you: open it, move the stacks, " ..
+            "close it. Each swap between cooking phases is counted this many seconds per trip, and the plan is cut " ..
+            "if the cooking plus the trips won't fit.",
     })
 
     -- The windows' look
@@ -520,6 +646,32 @@ function BB:InitSettings()
         tooltip = "How long a window stays solid after the mouse leaves it.",
     })
 
+    -- Opening by itself stops while your bags are nearly full, leaving room for your catch
+    rightBottom = CreateSlider(rightBottom, {
+        label = "Auto-open needs free bag slots", min = 1, max = 20, step = 1, lowText = "1", highText = "20",
+        unit = "slots",
+        format = function(v) return tostring(v) end,
+        load = function() return BB:GetSetting("autoOpenMinFreeSlots") or 3 end,
+        save = function(v) BB:SetSetting("autoOpenMinFreeSlots", v) end,
+        tooltip = "Boxes only open by themselves while at least this many bag slots are empty, so their " ..
+            "contents don't fill the space your catch needs. The fishing key and the \"Open a box\" key " ..
+            "still open boxes as long as one slot is free.",
+    })
+
+    -- Legacy "Master Chef", for when the game won't say (the Legacy tree loads when its panel opens)
+    rightBottom = CreateSlider(rightBottom, {
+        label = "Master Chef rank", min = 0, max = 5, step = 1, lowText = "0", highText = "5", unit = "",
+        format = function(v)
+            local rank, detected = BB:GetMasterChefRank(UnitName("player"))
+            return v .. (detected and (" (detected: " .. rank .. ")") or "")
+        end,
+        load = function() return BB:GetSetting("masterChefRank") or 0 end,
+        save = function(v) BB:SetSetting("masterChefRank", v) end,
+        tooltip = "Your Legacy Master Chef rank (10% chance per rank of an extra cooked result), used by the " ..
+            "Profit tab. It's read from the game when possible - open the Legacy panel once on each character " ..
+            "- and this is only used when it can't be.",
+    })
+
     -- Key bindings (starts below whichever column is longer - see Relayout)
     local keybindTitle = panel:CreateFontString(nil, "ARTWORK", "GameFontNormal")
     keybindTitle:SetPoint("TOPLEFT", last, "BOTTOMLEFT", 2, -20)
@@ -527,15 +679,20 @@ function BB:InitSettings()
 
     local fishKey = BB:CreateKeybindButton(panel, BB.BINDING, "Fish (cast / reel in)")
     fishKey:SetPoint("TOPLEFT", keybindTitle, "BOTTOMLEFT", 0, -8)
+    local raceKey = BB:CreateKeybindButton(panel, BB.RACE_BINDING, "Fish now (skip food and lures)")
+    raceKey:SetPoint("TOPLEFT", fishKey, "BOTTOMLEFT", 0, -6)
+    local openKey = BB:CreateKeybindButton(panel, BB.OPEN_BINDING, "Open a box you fished up")
+    openKey:SetPoint("TOPLEFT", raceKey, "BOTTOMLEFT", 0, -6)
     local restoreKey = BB:CreateKeybindButton(panel, "BOBBERBUDDY_RESTORE", "Swap back to normal gear")
-    restoreKey:SetPoint("TOPLEFT", fishKey, "BOTTOMLEFT", 0, -6)
-    local keybindButtons = { fishKey, restoreKey }
+    restoreKey:SetPoint("TOPLEFT", openKey, "BOTTOMLEFT", 0, -6)
+    local keybindButtons = { fishKey, raceKey, openKey, restoreKey }
 
     local keybindInfo = panel:CreateFontString(nil, "ARTWORK", "GameFontDisableSmall")
     keybindInfo:SetPoint("TOPLEFT", restoreKey, "BOTTOMLEFT", 0, -6)
     keybindInfo:SetWidth(580)
     keybindInfo:SetJustifyH("LEFT")
-    keybindInfo:SetText("Click a button, then press a key or mouse button (middle, 4, 5, wheel, or Shift/Ctrl/Alt + any click). Escape or a plain click cancels; Clear removes it. A key that is already in use needs pressing twice. " ..
+    keybindInfo:SetText("Click a button, then press a key or mouse button (middle, 4, 5, wheel, or Shift/Ctrl/Alt + any click). Hold Shift, Ctrl or Alt while pressing to bind a combination, e.g. Shift-F. Escape or a plain click cancels; Clear removes it. A key that is already in use needs pressing twice. " ..
+        "\"Fish now\" is for racing someone to a pool: it puts your pole on if needed, then casts straight away, stopping any eating or lure and skipping food, lures, other gear and boxes. With one-key reel in it reels in too. " ..
         "These are also under Key Bindings > Bobber Buddy.")
 
     -- Stats
@@ -586,6 +743,8 @@ function BB:InitSettings()
         end
         for _, slider in ipairs(sliders) do slider.Refresh() end
         pricesMenu:GenerateMenu()
+        popupMenu:GenerateMenu()
+        hideMenu:GenerateMenu()
         pricesNote:SetText(BB:GetPriceSourceText())
         Relayout()
         C_Timer.After(0, Relayout) -- again once the game has finished laying the page out

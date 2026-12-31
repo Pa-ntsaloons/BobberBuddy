@@ -1,6 +1,8 @@
 <Bindings>
     <!-- category = our own section in Key Bindings, titled by BINDING_HEADER_BOBBERBUDDY ("Bobber Buddy") -->
     <Binding name="CLICK BobberBuddyFishingButton:LeftButton" category="BINDING_HEADER_BOBBERBUDDY"/>
+    <Binding name="CLICK BobberBuddyRaceButton:LeftButton" category="BINDING_HEADER_BOBBERBUDDY"/>
+    <Binding name="CLICK BobberBuddyOpenButton:LeftButton" category="BINDING_HEADER_BOBBERBUDDY"/>
     <Binding name="BOBBERBUDDY_RESTORE" category="BINDING_HEADER_BOBBERBUDDY">
         BobberBuddy:RestoreGear()
     </Binding>

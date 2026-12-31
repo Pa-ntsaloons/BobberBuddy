@@ -43,6 +43,7 @@ end
 
 function BB:InitMinimapButton()
     local button = CreateFrame("Button", "BobberBuddyMinimapButton", Minimap)
+    BB:KeepVisibleWhileFishing(button)
     button:SetSize(31, 31)
     button:SetFrameStrata("MEDIUM")
     button:SetFrameLevel(8)
